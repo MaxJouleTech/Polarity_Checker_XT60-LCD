@@ -1,4 +1,6 @@
 {
   "device": "STM32C551KCU6",
-  "toolchain": "GCC"
+  "toolchain": "GCC",
+  "core": "Cortex-M33",
+  "order": 0
 }

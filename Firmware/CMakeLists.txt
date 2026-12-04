@@ -36,9 +36,14 @@ target_link_options(${PROJECT_NAME} PRIVATE
     -Wl,--print-memory-usage
 )
 
-# .hex / .bin next to the .elf, and a size summary after each build
+# Post-build: full paths to objcopy/size, taken from the compiler's own folder
+get_filename_component(ARM_TOOLCHAIN_BIN "${CMAKE_C_COMPILER}" DIRECTORY)
+find_program(ARM_OBJCOPY arm-none-eabi-objcopy HINTS "${ARM_TOOLCHAIN_BIN}" REQUIRED)
+find_program(ARM_SIZE    arm-none-eabi-size    HINTS "${ARM_TOOLCHAIN_BIN}" REQUIRED)
+
 add_custom_command(TARGET ${PROJECT_NAME} POST_BUILD
-    COMMAND ${CMAKE_OBJCOPY} -O ihex   $<TARGET_FILE:${PROJECT_NAME}> ${PROJECT_NAME}.hex
-    COMMAND ${CMAKE_OBJCOPY} -O binary $<TARGET_FILE:${PROJECT_NAME}> ${PROJECT_NAME}.bin
-    COMMAND ${CMAKE_SIZE} $<TARGET_FILE:${PROJECT_NAME}>
+    COMMAND "${ARM_OBJCOPY}" -O ihex   $<TARGET_FILE:${PROJECT_NAME}> ${PROJECT_NAME}.hex
+    COMMAND "${ARM_OBJCOPY}" -O binary $<TARGET_FILE:${PROJECT_NAME}> ${PROJECT_NAME}.bin
+    COMMAND "${ARM_SIZE}" $<TARGET_FILE:${PROJECT_NAME}>
+    VERBATIM
 )
