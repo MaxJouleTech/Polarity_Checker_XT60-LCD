@@ -28,6 +28,24 @@ target_compile_options(${PROJECT_NAME} PRIVATE
     $<$<CONFIG:Release>:-Os -g>
 )
 
+# ---- LVGL (Middlewares/lvgl, git submodule at tag v9.6.0) -------------------
+# Built as its own library, always optimised (-O2): the UI stays fluid in Debug
+# builds too, while the application code keeps -O0 for easy debugging.
+# lv_conf.h is in Inc/ (LV_CONF_INCLUDE_SIMPLE).
+file(GLOB_RECURSE LVGL_SOURCES CONFIGURE_DEPENDS ${CMAKE_SOURCE_DIR}/Middlewares/lvgl/src/*.c)
+add_library(lvgl STATIC ${LVGL_SOURCES})
+target_include_directories(lvgl PUBLIC
+    ${CMAKE_SOURCE_DIR}/Middlewares/lvgl
+    ${CMAKE_SOURCE_DIR}/Inc
+)
+target_compile_definitions(lvgl PUBLIC LV_CONF_INCLUDE_SIMPLE)
+target_compile_options(lvgl PRIVATE -O2 -g -ffunction-sections -fdata-sections)
+target_link_libraries(${PROJECT_NAME} PRIVATE lvgl)
+
+# Relink when the linker script changes (CMake does not track it by itself)
+set_target_properties(${PROJECT_NAME} PROPERTIES
+    LINK_DEPENDS ${CMAKE_SOURCE_DIR}/stm32c551xe_flash.ld)
+
 target_link_options(${PROJECT_NAME} PRIVATE
     -T${CMAKE_SOURCE_DIR}/stm32c551xe_flash.ld
     --specs=nano.specs
@@ -36,7 +54,9 @@ target_link_options(${PROJECT_NAME} PRIVATE
     -Wl,--print-memory-usage
 )
 
-# Post-build: full paths to objcopy/size, taken from the compiler's own folder
+# .hex / .bin next to the .elf, and a size summary after each build.
+# objcopy and size are taken from the compiler's own folder, so the build also
+# works from a terminal where the toolchain is not on PATH.
 get_filename_component(ARM_TOOLCHAIN_BIN "${CMAKE_C_COMPILER}" DIRECTORY)
 find_program(ARM_OBJCOPY arm-none-eabi-objcopy HINTS "${ARM_TOOLCHAIN_BIN}" REQUIRED)
 find_program(ARM_SIZE    arm-none-eabi-size    HINTS "${ARM_TOOLCHAIN_BIN}" REQUIRED)

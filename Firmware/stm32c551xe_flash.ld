@@ -19,7 +19,7 @@
 ENTRY(Reset_Handler)
 
 HEAP_SIZE = 0x200;
-STACK_SIZE = 0x400;
+STACK_SIZE = 0x2000;   /* 8 KB: LVGL rendering needs several KB (ST default was 1 KB) */
 
 
 MEMORY
