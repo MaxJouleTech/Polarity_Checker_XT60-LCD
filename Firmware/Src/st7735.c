@@ -14,6 +14,7 @@
 
 /* ST7735 commands used here */
 #define CMD_SWRESET     0x01U
+#define CMD_SLPIN       0x10U
 #define CMD_SLPOUT      0x11U
 #define CMD_NORON       0x13U
 #define CMD_INVOFF      0x20U
@@ -149,6 +150,16 @@ BareM_StatusTypeDef ST7735_ApplySettings(ST7735_Driver *lcd)
     if (st == Bare_OK) {
         st = command(lcd, (lcd->settings.invert != 0U) ? CMD_INVON : CMD_INVOFF, NULL, 0U);
     }
+    return st;
+}
+
+BareM_StatusTypeDef ST7735_Sleep(ST7735_Driver *lcd)
+{
+    BareM_StatusTypeDef st = ST7735_DisplayOn(lcd, 0U);     /* display off, then sleep in */
+    if (st == Bare_OK) {
+        st = command(lcd, CMD_SLPIN, NULL, 0U);
+    }
+    delay_ms(5U);                                           /* SLPIN takes 5 ms */
     return st;
 }
 

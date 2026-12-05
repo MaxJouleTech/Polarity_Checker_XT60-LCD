@@ -10,7 +10,11 @@
  *      -> latency must be raised BEFORE the frequency goes up
  *   4. switch SYSCLK to HSIS and wait for the switch status
  *   5. flash programming delay for 136-170 MHz (needed for flash writes later)
- *   6. enable the instruction cache (0-wait-state execution from flash)
+ *   6. MPU: factory data area (unique ID, VREFINT/temperature calibration...)
+ *      made non-cacheable: read through the ICACHE it causes a HardFault
+ *      (same as STM32H5, ST community article "How to avoid a HardFault when
+ *      ICACHE is enabled on the STM32H5 series")
+ *   7. enable the instruction cache (0-wait-state execution from flash)
  *
  * Same sequence as ST's generated mx_rcc_init(), without the HAL.
  */
@@ -41,7 +45,16 @@ void clock_init(void)
     /* 5. Flash programming delay: 136-170 MHz range */
     FLASH->ACR = (FLASH->ACR & ~FLASH_ACR_WRHIGHFREQ) | FLASH_ACR_WRHIGHFREQ_1;
 
-    /* 6. Instruction cache on */
+    /* 6. MPU region 0: 0x08FFF800-0x08FFF8FF, read-only, non-cacheable, not executable.
+     *    Everything else keeps the default memory map (PRIVDEFENA). */
+    ARM_MPU_Disable();
+    ARM_MPU_SetMemAttr(0U, ARM_MPU_ATTR(ARM_MPU_ATTR_NON_CACHEABLE, ARM_MPU_ATTR_NON_CACHEABLE));
+    ARM_MPU_SetRegion(0U,
+                      ARM_MPU_RBAR(0x08FFF800UL, ARM_MPU_SH_NON, 1U, 1U, 1U),
+                      ARM_MPU_RLAR(0x08FFF8FFUL, 0U));
+    ARM_MPU_Enable(MPU_CTRL_PRIVDEFENA_Msk);
+
+    /* 7. Instruction cache on */
     ICACHE->CR |= ICACHE_CR_EN;
 
     /* Keep the CMSIS variable in sync (reads RCC, gives 144 MHz) */

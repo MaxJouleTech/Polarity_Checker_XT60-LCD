@@ -9,7 +9,8 @@
  *   LV_DRAW_LAYER_SIMPLE_BUF_SIZE 8 KB   (was 24 KB, taken from LV_MEM_SIZE when used)
  *   LV_USE_ASSERT_NULL / _MALLOC  1      (stops in LV_ASSERT_HANDLER: while(1))
  *   LV_THEME_DEFAULT_DARK         1
- *   LV_FONT_MONTSERRAT_28         1      (14 = default)
+ *   LV_FONT_MONTSERRAT_22         1      (14 = default; 22 for "OK"; the voltage uses
+ *                                        its own font: Src/font_volt_28.c, tabular digits)
  *   LV_BUILD_EXAMPLES / _DEMOS    0
  *   LV_DRAW_SW_SUPPORT_*          only RGB565 (display), ARGB8888 (images), A8 (fonts)
  *   Widgets                       only arc, bar, image, label, led, line, scale, spinner
@@ -1040,7 +1041,7 @@
 #define LV_FONT_MONTSERRAT_20 0
 
 /** Montserrat 22 */
-#define LV_FONT_MONTSERRAT_22 0
+#define LV_FONT_MONTSERRAT_22 1
 
 /** Montserrat 24 */
 #define LV_FONT_MONTSERRAT_24 0
@@ -1049,7 +1050,7 @@
 #define LV_FONT_MONTSERRAT_26 0
 
 /** Montserrat 28 */
-#define LV_FONT_MONTSERRAT_28 1
+#define LV_FONT_MONTSERRAT_28 0
 
 /** Montserrat 30 */
 #define LV_FONT_MONTSERRAT_30 0

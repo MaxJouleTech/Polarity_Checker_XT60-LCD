@@ -1,17 +1,17 @@
 /*
  * main.c - Polarity Checker (STM32C551KEU6), bare metal / CMSIS only
  *
- * STEP 4a TEST: LVGL v9.6 running on the ST7735 driver.
+ * STEP 5b: the real screen.
+ *   - start-up logo "Max Joule": text and ring fade in (50 ms), the ring is drawn in two
+ *     halves (300 ms); from 250 ms, 300 ms crossfade into the main screen (250-550 ms);
+ *     readings already taken during the logo, so OK and the voltage appear together
+ *   - measurement every 100 ms (ADC1: probes A/B + internal reference)
+ *   - polarity shown after 3 identical readings in a row (debounce, ~0.3 s)
+ *   - voltage figure: average of the readings, updated every 500 ms (VOLT_DISPLAY_MS)
+ *   - screen: coloured ring + state word, battery voltage
+ *   - power saving: after 10 min a 60 s countdown, then fade-out and Standby (replug to restart)
  *
- * What you should see (dark theme):
- *   - a blue arc around the edge of the round screen, filling 0 -> 100 % in
- *     2 s and emptying again, for ever
- *   - the percentage in large digits in the centre, following the arc
- *   - "LVGL 9.6" in small text below it
- * The animation must be smooth, without tearing lines or flicker.
- *
- * In the debugger: lv_port_stats.flushes grows, lv_port_stats.errors = 0.
- * Backlight blinks 5 Hz = the display init failed (see lcd1.last_error).
+ * Debugger: 'meas' (last measurement), 'shown_state', 'shown_mv', 'meas_status', 'meas_count'.
  */
 #include <stdint.h>
 #include "stm32c5xx.h"
@@ -21,11 +21,57 @@
 #include "spi.h"
 #include "st7735.h"
 #include "lv_port.h"
+#include "polarity.h"
+#include "ui.h"
 
-#define LV_MAX_SLEEP_MS     10U     /* longest pause between two lv_timer_handler() calls */
+#define LV_MAX_SLEEP_MS     10U
+#define MEASURE_PERIOD_MS   100U    /* polarity reacts fast: 3 readings = 0.3 s */
+#define VOLT_DISPLAY_MS     500U    /* voltage figure: average, changed at most this often */
+#define VOLT_AVG_COUNT      (VOLT_DISPLAY_MS / MEASURE_PERIOD_MS)  /* readings per update: 5 */
+#define LOGO_MS             250U    /* start-up logo (text and ring fade in, ring drawn: ui.c),
+                                       then 300 ms crossfade to the main screen (CROSSFADE_MS) */
+#define LOGO_MEASURE_MS     50U     /* readings during the logo: the debounce is ready when
+                                       the main screen appears (OK shows with the voltage) */
 
-static lv_obj_t *arc;
-static lv_obj_t *value_label;
+/* Power saving: the checker is powered by the battery it measures. After POWER_SAVE_AFTER_MS
+ * connected, a warning counts down POWER_SAVE_WARN_S seconds, then the screen fades out and
+ * the board goes to Standby (backlight off by R13, display asleep, MCU off). Unplug and
+ * plug in again to restart. */
+#define POWER_SAVE_AFTER_MS (10UL * 60UL * 1000UL)  /* 10 min */
+#define POWER_SAVE_WARN_S   60U                     /* countdown, seconds */
+#define POWER_OFF_FADE_MS   300U
+
+volatile Polarity_Result     meas;
+volatile Polarity_State      shown_state;
+volatile BareM_StatusTypeDef meas_status;
+volatile uint32_t            meas_count;
+volatile int32_t             shown_mv;      /* voltage on screen (average) */
+
+static int32_t  volt_sum;                   /* readings since the last voltage update */
+static uint32_t volt_n;
+
+/* Lowest power until the next power-up. Backlight off, display asleep, then Standby:
+ * no wake-up source is enabled, so only a power cycle (replugging) restarts the board.
+ * In Standby the pins float: R13 keeps the backlight MOSFET off, R14 keeps the display's
+ * CS high. */
+static void power_off(void)
+{
+    gpio_low(LCD_BL_PORT, LCD_BL_PIN);
+    (void)ST7735_Sleep(&lcd1);
+
+    __disable_irq();
+    SysTick->CTRL = 0U;                                 /* no tick interrupt */
+    for (uint32_t i = 0U; i < (sizeof NVIC->ICER / sizeof NVIC->ICER[0]); i++) {
+        NVIC->ICER[i] = 0xFFFFFFFFUL;                   /* all interrupts off ... */
+        NVIC->ICPR[i] = 0xFFFFFFFFUL;                   /* ... and none pending */
+    }
+    PWR->PMCR = (PWR->PMCR & ~PWR_PMCR_LPMS) | PWR_PMCR_LPMS_1;    /* Standby */
+    SCB->SCR |= SCB_SCR_SLEEPDEEP_Msk;
+    __DSB();
+    for (;;) {
+        __WFI();
+    }
+}
 
 static void backlight_init(void)
 {
@@ -33,51 +79,34 @@ static void backlight_init(void)
     gpio_set_mode(LCD_BL_PORT, LCD_BL_PIN, GPIO_MODE_OUTPUT);
 }
 
-/* Animation step: arc and label follow the animated value */
-static void anim_cb(void *obj, int32_t v)
+/* One measurement: debounce of the polarity, sum for the voltage average */
+static void measure(void)
 {
-    (void)obj;
-    lv_arc_set_value(arc, v);
-    lv_label_set_text_fmt(value_label, "%d%%", (int)v);
+    Polarity_Result r = { 0 };
+
+    meas_status = Polarity_Measure(&r);
+    shown_state = Polarity_Stable((meas_status == Bare_OK) ? r.state : POL_NONE);
+    meas = r;
+    meas_count++;
+
+    if (meas_status == Bare_OK) {
+        volt_sum += r.vbat_mv;
+        volt_n++;
+    }
 }
 
-static void ui_test_create(void)
+/* Voltage figure: average of the readings since the last update, every VOLT_AVG_COUNT
+ * readings (or now, if force = 1) */
+static void update_voltage(uint32_t force)
 {
-    lv_obj_t *scr = lv_screen_active();
-
-    /* Arc on the edge of the round screen, display only (no knob, no touch) */
-    arc = lv_arc_create(scr);
-    lv_obj_set_size(arc, 124, 124);
-    lv_obj_center(arc);
-    lv_arc_set_rotation(arc, 270);              /* 0 % at the top */
-    lv_arc_set_bg_angles(arc, 0, 360);
-    lv_arc_set_range(arc, 0, 100);
-    lv_obj_remove_style(arc, NULL, LV_PART_KNOB);
-    lv_obj_set_clickable(arc, false);
-    lv_obj_set_style_arc_width(arc, 8, LV_PART_MAIN);
-    lv_obj_set_style_arc_width(arc, 8, LV_PART_INDICATOR);
-
-    /* Value in the centre */
-    value_label = lv_label_create(scr);
-    lv_obj_set_style_text_font(value_label, &lv_font_montserrat_28, 0);
-    lv_label_set_text(value_label, "0%");
-    lv_obj_align(value_label, LV_ALIGN_CENTER, 0, -6);
-
-    /* Caption */
-    lv_obj_t *caption = lv_label_create(scr);
-    lv_label_set_text(caption, "LVGL 9.6");
-    lv_obj_align(caption, LV_ALIGN_CENTER, 0, 22);
-
-    /* 0 -> 100 in 2 s, back in 2 s, for ever */
-    lv_anim_t a;
-    lv_anim_init(&a);
-    lv_anim_set_var(&a, arc);
-    lv_anim_set_exec_cb(&a, anim_cb);
-    lv_anim_set_values(&a, 0, 100);
-    lv_anim_set_duration(&a, 2000);
-    lv_anim_set_reverse_duration(&a, 2000);
-    lv_anim_set_repeat_count(&a, LV_ANIM_REPEAT_INFINITE);
-    lv_anim_start(&a);
+    if ((force != 0U) || (volt_n >= VOLT_AVG_COUNT)) {
+        if (volt_n != 0U) {
+            int32_t n = (int32_t)volt_n;
+            shown_mv  = (volt_sum >= 0) ? ((volt_sum + n / 2) / n) : ((volt_sum - n / 2) / n);
+        }
+        volt_sum = 0;
+        volt_n   = 0U;
+    }
 }
 
 int main(void)
@@ -96,12 +125,61 @@ int main(void)
     }
 
     lv_port_init();
-    ui_test_create();
-    lv_timer_handler();                         /* first frame drawn before the backlight */
-    gpio_high(LCD_BL_PORT, LCD_BL_PIN);
 
+    /* Start-up logo: drawn first, then the backlight comes on */
+    ui_splash();
+    lv_timer_handler();
+    gpio_high(LCD_BL_PORT, LCD_BL_PIN);
+    const uint32_t logo_start = tick_ms();
+
+    /* While the logo shows: ADC start-up, then readings every 50 ms, so the polarity
+     * debounce (3 identical readings) is complete when the main screen appears */
+    meas_status = Polarity_Init();
+    uint32_t last = tick_ms();
+    while ((tick_ms() - logo_start) < LOGO_MS) {
+        if ((tick_ms() - last) >= LOGO_MEASURE_MS) {
+            last += LOGO_MEASURE_MS;
+            measure();
+        }
+        lv_timer_handler();
+        delay_ms(LV_MAX_SLEEP_MS);
+    }
+
+    /* Main screen, crossfading with the logo: state and voltage (average of the
+     * logo-time readings) together */
+    ui_init();
+    measure();
+    update_voltage(1U);
+    ui_update(shown_state, shown_mv, meas_status);
+    lv_timer_handler();
+
+    last = tick_ms();
     for (;;) {
-        uint32_t next = lv_timer_handler();     /* ms until LVGL needs to run again */
+        if ((tick_ms() - last) >= MEASURE_PERIOD_MS) {
+            last += MEASURE_PERIOD_MS;
+            measure();
+            update_voltage(0U);
+            ui_update(shown_state, shown_mv, meas_status);
+        }
+
+        /* Power saving: warning with countdown, then off. tick_ms() counts from power-up. */
+        uint32_t up = tick_ms();
+        if (up >= POWER_SAVE_AFTER_MS) {
+            uint32_t into = up - POWER_SAVE_AFTER_MS;
+            if (into < (POWER_SAVE_WARN_S * 1000UL)) {
+                ui_power_warning(POWER_SAVE_WARN_S - (into / 1000UL));
+            } else {
+                ui_fade_out(POWER_OFF_FADE_MS);
+                const uint32_t t0 = tick_ms();
+                while ((tick_ms() - t0) < (POWER_OFF_FADE_MS + 40U)) {
+                    lv_timer_handler();
+                    delay_ms(5U);
+                }
+                power_off();
+            }
+        }
+
+        uint32_t next = lv_timer_handler();
         delay_ms((next < LV_MAX_SLEEP_MS) ? next : LV_MAX_SLEEP_MS);
     }
 }

@@ -87,6 +87,9 @@ BareM_StatusTypeDef ST7735_ApplySettings(ST7735_Driver *lcd);
 
 BareM_StatusTypeDef ST7735_DisplayOn(ST7735_Driver *lcd, uint32_t on);
 
+/* Display off and controller in sleep mode (lowest current). ST7735_Init() to restart. */
+BareM_StatusTypeDef ST7735_Sleep(ST7735_Driver *lcd);
+
 BareM_StatusTypeDef ST7735_FillRect(ST7735_Driver *lcd, int32_t x, int32_t y,
                                     int32_t w, int32_t h, uint16_t color);
 BareM_StatusTypeDef ST7735_FillScreen(ST7735_Driver *lcd, uint16_t color);
