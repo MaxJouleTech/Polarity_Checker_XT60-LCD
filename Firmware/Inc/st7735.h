@@ -1,15 +1,17 @@
 /*
  *  ***  ST7735 display driver (ST7735P3 / ST7735S / ST7735R)  ---  on the SPI driver  ***
  *
- *  Step 3a: init, settings, window, pixel, rectangle and screen fills.
- *  Pictures / LVGL flush (non-blocking DMA) come in a later step.
+ *  Init, panel settings, simple fills (blocking), and WriteArea: the non-blocking
+ *  pixel-buffer transfer that LVGL's flush callback uses. Drawing (text, images,
+ *  shapes) is LVGL's job, not this driver's.
  *
  *  Notes and instructions:
  *  - 4-wire SPI, write only: CS, D/C, SCL, SDA. 16-bit colour (RGB565), MSB first.
  *  - The driver drives CS itself (unlike the SPI driver), because one display
  *    operation is several SPI transfers that must stay inside one CS frame.
- *  - Commands and parameters use SPI polling; pixel data of fills uses SPI DMA.
- *    All functions here are blocking and return when the data is on the wire.
+ *  - Commands and parameters use SPI polling; pixel data uses SPI DMA.
+ *    All functions are blocking (they return when the data is on the wire),
+ *    except ST7735_WriteArea().
  *  - Panel settings depend on how the glass is connected to the controller,
  *    not on the controller itself. They live in the driver (lcd->settings):
  *      madctl   : orientation (MY/MX/MV) and colour order (BGR)
@@ -72,6 +74,7 @@ typedef struct {
     const ST7735_HwConfig    *config;
     volatile ST7735_Settings  settings;          /* volatile: may be changed from the debugger */
     uint8_t                   ready;             /* 1 after a successful ST7735_Init() */
+    volatile uint8_t          busy;              /* 1 while ST7735_WriteArea() is sending */
     volatile BareM_StatusTypeDef last_error;
 } ST7735_Driver;
 
@@ -92,6 +95,29 @@ BareM_StatusTypeDef ST7735_DrawPixel(ST7735_Driver *lcd, int32_t x, int32_t y, u
 /* Fill the WHOLE controller RAM (132 x 162), offsets ignored. For tests: shows
  * which RAM area the panel really displays. */
 BareM_StatusTypeDef ST7735_FillRam(ST7735_Driver *lcd, uint16_t color);
+
+/* ---- Pixel buffer transfer (LVGL "flush") ----------------------------------
+ * Send w x h RGB565 pixels, row by row, to the rectangle (x, y, w, h).
+ * NON-BLOCKING: sets the window, then the pixels go by DMA as 16-bit frames
+ * (native uint16_t buffer, no byte swap) and the call returns at once. At the end
+ * (from the interrupt) CS goes high, busy = 0, then ST7735_WriteDoneCallback().
+ * - The rectangle must be completely on the screen (no clipping of a buffer).
+ * - 'pixels' must stay valid and unchanged until the end, and be 2-byte aligned.
+ * - Returns Bare_BUSY at once if the previous WriteArea is not finished.
+ * - The other functions of this driver wait (up to 50 ms) for a WriteArea to end. */
+BareM_StatusTypeDef ST7735_WriteArea(ST7735_Driver *lcd, int32_t x, int32_t y,
+                                     int32_t w, int32_t h, const uint16_t *pixels);
+
+uint32_t            ST7735_IsBusy(const ST7735_Driver *lcd);
+
+/* Wait for the end of a WriteArea. On timeout the transfer is aborted (CS released)
+ * and Bare_TIMEOUT is returned. */
+BareM_StatusTypeDef ST7735_WaitReady(ST7735_Driver *lcd, uint32_t timeoutMs);
+
+/* Weak callback, called from the interrupt at the end of every WriteArea (also
+ * after an error: check lcd->last_error). Define it in your code to use it;
+ * with LVGL it calls lv_display_flush_ready(). */
+void ST7735_WriteDoneCallback(ST7735_Driver *lcd);
 
 /* Display of this board: ER-TFT0.90-1, 128 x 128 round, on SPI1 */
 extern ST7735_Driver lcd1;

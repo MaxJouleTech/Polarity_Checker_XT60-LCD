@@ -85,6 +85,9 @@ typedef enum {
 
 typedef void (*SPI_LowLevelInitFn)(void);
 
+/* One-shot completion hook, for drivers built on top of this one (see SPI_SetDoneHook) */
+typedef void (*SPI_DoneHook)(void *ctx, BareM_StatusTypeDef status);
+
 /* Hardware description of one SPI instance (fixed, lives in flash) */
 typedef struct {
     SPI_TypeDef          *spi;              /* SPI1, SPI2 or SPI3 */
@@ -111,8 +114,14 @@ typedef struct {
     /* DMA transfer in progress (used by the interrupt handlers) */
     const uint8_t * volatile       dmaTxPtr;    /* next byte to send (NULL = dummy) */
     uint8_t * volatile             dmaRxPtr;    /* next byte to receive into */
-    volatile uint32_t              dmaRemaining;
-    volatile uint32_t              dmaChunk;    /* size of the chunk on the wire */
+    volatile uint32_t              dmaRemaining;    /* frames still to transfer */
+    volatile uint32_t              dmaChunk;        /* frames of the chunk on the wire */
+    volatile uint8_t               dmaFrameBytes;   /* 1 = 8-bit frames, 2 = 16-bit frames */
+
+    SPI_DoneHook volatile          nextHook;        /* set by SPI_SetDoneHook, for the next DMA call */
+    void * volatile                nextCtx;
+    SPI_DoneHook volatile          doneHook;        /* hook of the DMA transfer in progress */
+    void * volatile                doneCtx;
 } SPI_Driver;
 
 /* ---- Setup and state ------------------------------------------------------ */
@@ -125,7 +134,8 @@ SPI_Status          SPI_GetState(const SPI_Driver *spi);
  * last_error = Bare_TIMEOUT, and Bare_TIMEOUT is returned. */
 BareM_StatusTypeDef SPI_WaitReady(SPI_Driver *spi, uint32_t timeoutMs);
 
-/* Stop any transfer at once (DMA channels and SPI), back to READY. No callback. */
+/* Stop any transfer at once (DMA channels and SPI), back to READY.
+ * No weak callback; a pending done hook is called with Bare_ERROR. */
 void                SPI_Abort(SPI_Driver *spi);
 
 /* ---- Polling mode: block until the last bit has left the shift register --- */
@@ -143,6 +153,21 @@ BareM_StatusTypeDef SPI_Transmit_DMA(SPI_Driver *spi, const uint8_t *txData, uin
 BareM_StatusTypeDef SPI_Receive_DMA(SPI_Driver *spi, uint8_t *rxData, uint32_t size);
 BareM_StatusTypeDef SPI_TransmitReceive_DMA(SPI_Driver *spi, const uint8_t *txData,
                                             uint8_t *rxData, uint32_t size);
+
+/* Transmit 'count' 16-bit values as 16-bit frames, high byte first on the wire.
+ * Same as Transmit_DMA otherwise (non-blocking, SPI_TxCpltCallback at the end).
+ * Typical use: RGB565 pixels from a uint16_t buffer (LVGL) to a display, with no
+ * byte swapping. txData must be 2-byte aligned. The SPI is back to 8-bit frames
+ * after the transfer. */
+BareM_StatusTypeDef SPI_Transmit16_DMA(SPI_Driver *spi, const uint16_t *txData, uint32_t count);
+
+/* One-shot hook for the NEXT DMA call on this SPI: called once from the interrupt,
+ * after the state is READY and before the weak callback, with Bare_OK at the end of
+ * the transfer, or Bare_ERROR on an error or SPI_Abort(). It is used by drivers
+ * built on this one (the display driver raises its CS with it), so the weak
+ * callbacks stay free for the application.
+ * Set it just before the DMA call; that call consumes it even if it fails. */
+void SPI_SetDoneHook(SPI_Driver *spi, SPI_DoneHook hook, void *ctx);
 
 /* Weak callbacks: define a function with the same name in your code to use one.
  * Use 'spi' to tell instances apart (spi == &spi1 ...). */

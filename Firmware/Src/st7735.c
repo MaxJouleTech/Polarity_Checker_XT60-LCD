@@ -34,6 +34,7 @@
 #define LCD_TIMEOUT_MS  20U         /* one SPI transfer here: at most ~0.5 ms at 18 MHz */
 #define FILL_PIXELS     512U        /* fill buffer: 512 pixels = 1 KB, one DMA transfer */
 #define DMA_MIN_BYTES   32U         /* shorter pixel runs are sent by polling */
+#define WRITE_TIMEOUT_MS 50U        /* longest WriteArea: 128 x 128 pixels = 15 ms at 18 MHz */
 
 /* Pixel pattern for fills, sent again and again by DMA (must be in RAM) */
 static uint8_t  fill_buf[FILL_PIXELS * 2U];
@@ -57,11 +58,19 @@ static BareM_StatusTypeDef record(ST7735_Driver *lcd, BareM_StatusTypeDef st)
     return st;
 }
 
-/* One complete command: CS frame with the command byte and its parameters */
+/* One complete command: CS frame with the command byte and its parameters.
+ * Waits first for a WriteArea still running (it holds CS low). */
 static BareM_StatusTypeDef command(ST7735_Driver *lcd, uint8_t cmd, const uint8_t *data, uint32_t n)
 {
     const ST7735_HwConfig *c = lcd->config;
     BareM_StatusTypeDef st;
+
+    if (lcd->busy != 0U) {
+        st = ST7735_WaitReady(lcd, WRITE_TIMEOUT_MS);
+        if (st != Bare_OK) {
+            return st;
+        }
+    }
 
     cs_low(c);
     dc_cmd(c);
@@ -155,6 +164,7 @@ BareM_StatusTypeDef ST7735_Init(ST7735_Driver *lcd)
     BareM_StatusTypeDef st;
 
     lcd->ready      = 0U;
+    lcd->busy       = 0U;
     lcd->last_error = Bare_OK;
     fill_valid      = 0U;
 
@@ -258,6 +268,86 @@ BareM_StatusTypeDef ST7735_FillRam(ST7735_Driver *lcd, uint16_t color)
 }
 
 /* =========================================================================
+ *  Pixel buffer transfer (non-blocking)
+ * ========================================================================= */
+
+/* SPI done hook: end of the pixel DMA (or error / abort), in interrupt context */
+static void write_done(void *ctx, BareM_StatusTypeDef status)
+{
+    ST7735_Driver *lcd = (ST7735_Driver *)ctx;
+
+    cs_high(lcd->config);
+    if (status != Bare_OK) {
+        lcd->last_error = status;
+    }
+    lcd->busy = 0U;
+    ST7735_WriteDoneCallback(lcd);
+}
+
+BareM_StatusTypeDef ST7735_WriteArea(ST7735_Driver *lcd, int32_t x, int32_t y,
+                                     int32_t w, int32_t h, const uint16_t *pixels)
+{
+    const ST7735_HwConfig *c = lcd->config;
+    const uint8_t cmd = CMD_RAMWR;
+
+    if ((lcd->ready == 0U) || (pixels == NULL) || (((uintptr_t)pixels & 1U) != 0U)
+        || (x < 0) || (y < 0) || (w <= 0) || (h <= 0)
+        || ((x + w) > (int32_t)c->width) || ((y + h) > (int32_t)c->height)) {
+        return record(lcd, Bare_ERROR);
+    }
+    if (lcd->busy != 0U) {
+        return Bare_BUSY;
+    }
+
+    const uint32_t x0 = (uint32_t)x + lcd->settings.xOffset;
+    const uint32_t y0 = (uint32_t)y + lcd->settings.yOffset;
+
+    BareM_StatusTypeDef st = ram_window(lcd, x0, y0, x0 + (uint32_t)w - 1U, y0 + (uint32_t)h - 1U);
+    if (st != Bare_OK) {
+        return st;
+    }
+
+    /* RAMWR by polling, then the pixels by DMA; CS stays low until write_done() */
+    cs_low(c);
+    dc_cmd(c);
+    st = SPI_Transmit(c->spi, &cmd, 1U, LCD_TIMEOUT_MS);
+    if (st == Bare_OK) {
+        dc_data(c);
+        lcd->busy = 1U;
+        SPI_SetDoneHook(c->spi, write_done, lcd);
+        st = SPI_Transmit16_DMA(c->spi, pixels, (uint32_t)w * (uint32_t)h);
+        if (st != Bare_OK) {
+            lcd->busy = 0U;                     /* not started: no hook will come */
+        }
+    }
+    if (st != Bare_OK) {
+        cs_high(c);
+    }
+    return record(lcd, st);
+}
+
+uint32_t ST7735_IsBusy(const ST7735_Driver *lcd)
+{
+    return lcd->busy;
+}
+
+BareM_StatusTypeDef ST7735_WaitReady(ST7735_Driver *lcd, uint32_t timeoutMs)
+{
+    const uint32_t start = tick_ms();
+
+    while (lcd->busy != 0U) {
+        if ((tick_ms() - start) >= timeoutMs) {
+            SPI_Abort(lcd->config->spi);        /* calls write_done(): CS high, busy = 0 */
+            lcd->last_error = Bare_TIMEOUT;
+            return Bare_TIMEOUT;
+        }
+    }
+    return Bare_OK;
+}
+
+__attribute__((weak)) void ST7735_WriteDoneCallback(ST7735_Driver *lcd) { (void)lcd; }
+
+/* =========================================================================
  *  Display of this board: ER-TFT0.90-1 (ST7735P3, 128 x 128 round, IPS) on SPI1
  * ========================================================================= */
 
@@ -270,13 +360,13 @@ static const ST7735_HwConfig LcdConfig = {
     .height  = 128U,
 };
 
-/* Settings: first guesses, to be confirmed with the step 3 test pattern */
+/* Settings checked on the board with the step 3a test pattern (2026-12-05) */
 ST7735_Driver lcd1 = {
     .config   = &LcdConfig,
     .settings = {
-        .madctl  = 0x00U,       /* no mirror, RGB order */
-        .invert  = 1U,          /* IPS panel */
-        .xOffset = 2U,          /* 128 visible columns centred in 132 */
+        .madctl  = ST7735_MADCTL_BGR,   /* no mirror, B-G-R colour filter order */
+        .invert  = 1U,                  /* IPS panel */
+        .xOffset = 2U,                  /* visible 128 x 128 starts at column 2, row 1 */
         .yOffset = 1U,
     },
     .ready    = 0U,

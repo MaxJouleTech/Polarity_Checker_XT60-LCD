@@ -90,13 +90,36 @@ static inline void start_transfer(SPI_TypeDef *s, uint32_t frames)
     s->CR1 |= SPI_CR1_CSTART;
 }
 
-/* End of a transfer: clear flags, disable SPI, then (SPE = 0) DMA requests and interrupts */
+#define CFG1_FRAMES_8   ((7UL << SPI_CFG1_DSIZE_Pos) | (7UL << SPI_CFG1_CRCSIZE_Pos))
+#define CFG1_FRAMES_16  ((15UL << SPI_CFG1_DSIZE_Pos) | (15UL << SPI_CFG1_CRCSIZE_Pos))
+
+/* End of a transfer: clear flags, disable SPI, then (SPE = 0) DMA requests off,
+ * frames back to 8 bits (after SPI_Transmit16_DMA), interrupts off */
 static inline void close_transfer(SPI_TypeDef *s)
 {
     s->IFCR = SPI_IFCR_ALL;             /* EOT, TXTF, SUSP... cleared before disabling */
     s->CR1 &= ~SPI_CR1_SPE;
-    s->CFG1 &= ~(SPI_CFG1_TXDMAEN | SPI_CFG1_RXDMAEN);
+    s->CFG1 = (s->CFG1 & ~(SPI_CFG1_TXDMAEN | SPI_CFG1_RXDMAEN | SPI_CFG1_DSIZE | SPI_CFG1_CRCSIZE))
+            | CFG1_FRAMES_8;
     s->IER  = 0U;
+}
+
+/* Take the one-shot done hook (NULL if none) */
+static SPI_DoneHook take_hook(SPI_Driver *spi, void **ctx)
+{
+    SPI_DoneHook hook = spi->doneHook;
+    *ctx = spi->doneCtx;
+    spi->doneHook = NULL;
+    return hook;
+}
+
+static void call_hook(SPI_Driver *spi, BareM_StatusTypeDef status)
+{
+    void *ctx;
+    SPI_DoneHook hook = take_hook(spi, &ctx);
+    if (hook != NULL) {
+        hook(ctx, status);
+    }
 }
 
 /* Wait until the last frame of the current TSIZE session is on the wire */
@@ -198,17 +221,26 @@ static void dma_start_chunk(SPI_Driver *spi)
 {
     const SPI_HwConfig *cfg = spi->config;
     SPI_TypeDef        *s   = cfg->spi;
-    uint32_t chunk = (spi->dmaRemaining > SPI_MAX_CHUNK) ? SPI_MAX_CHUNK : spi->dmaRemaining;
+    const uint32_t fb       = spi->dmaFrameBytes;           /* 1 or 2 (transmit only) */
+    const uint32_t maxChunk = SPI_MAX_CHUNK / fb;           /* LPDMA block <= 65 535 bytes */
+    uint32_t chunk = (spi->dmaRemaining > maxChunk) ? maxChunk : spi->dmaRemaining;
     uint32_t txdr  = (uint32_t)(uintptr_t)&s->TXDR;
     uint32_t rxdr  = (uint32_t)(uintptr_t)&s->RXDR;
 
     spi->dmaChunk = chunk;
 
     if (spi->state == SPI_BUSY_TX) {
-        /* Transmit only: TX channel memory -> TXDR (its TC enables the SPI EOT interrupt) */
+        /* Transmit only: TX channel memory -> TXDR (its TC enables the SPI EOT interrupt).
+         * 16-bit frames: DSIZE = 16 bits and half-word DMA accesses, so one access = one
+         * frame, sent MSB first. close_transfer() puts the 8-bit frames back. */
+        uint32_t ctr1 = DMA_CTR1_SINC;
+        if (fb == 2U) {
+            s->CFG1 = (s->CFG1 & ~(SPI_CFG1_DSIZE | SPI_CFG1_CRCSIZE)) | CFG1_FRAMES_16;
+            ctr1 |= DMA_CTR1_SDW_LOG2_0 | DMA_CTR1_DDW_LOG2_0;
+        }
         set_comm(s, SPI_COMM_SIMPLEX_TX);
-        dma_channel_start(cfg->dmaTx, DMA_CTR1_SINC,
-                          (uint32_t)(uintptr_t)spi->dmaTxPtr, txdr, chunk,
+        dma_channel_start(cfg->dmaTx, ctr1,
+                          (uint32_t)(uintptr_t)spi->dmaTxPtr, txdr, chunk * fb,
                           DMA_CCR_TCIE | DMA_IT_ERRORS);
         set_tsize(s, chunk);
         s->CFG1 |= SPI_CFG1_TXDMAEN;
@@ -256,26 +288,39 @@ static void dma_fail(SPI_Driver *spi, BareM_StatusTypeDef status)
     spi->last_sr    = dma_stop_all(spi);
     spi->last_error = status;
     spi->state      = SPI_READY;
+    call_hook(spi, status);
     SPI_ErrorCallback(spi);
 }
 
-/* Common start of the three DMA functions */
+/* A DMA call refused before starting: its done hook is dropped, not kept for later */
+static BareM_StatusTypeDef dma_refuse(SPI_Driver *spi, BareM_StatusTypeDef status)
+{
+    spi->nextHook = NULL;
+    return status;
+}
+
+/* Common start of the DMA functions. 'size' in frames, frameBytes = 1 or 2. */
 static BareM_StatusTypeDef dma_begin(SPI_Driver *spi, SPI_Status busy,
-                                     const uint8_t *tx, uint8_t *rx, uint32_t size)
+                                     const uint8_t *tx, uint8_t *rx, uint32_t size,
+                                     uint8_t frameBytes)
 {
     if (spi->state == SPI_RESET) {
-        return Bare_ERROR;
+        return dma_refuse(spi, Bare_ERROR);
     }
     const uint32_t start = SPI_GET_TICK();
     while (try_acquire(spi, busy) == 0U) {
         if (timed_out(start, SPI_DMA_BUSY_WAIT_MS)) {
-            return Bare_BUSY;
+            return dma_refuse(spi, Bare_BUSY);
         }
     }
 
-    spi->dmaTxPtr     = tx;
-    spi->dmaRxPtr     = rx;
-    spi->dmaRemaining = size;
+    spi->doneHook      = spi->nextHook;     /* the hook now belongs to this transfer */
+    spi->doneCtx       = spi->nextCtx;
+    spi->nextHook      = NULL;
+    spi->dmaTxPtr      = tx;
+    spi->dmaRxPtr      = rx;
+    spi->dmaRemaining  = size;
+    spi->dmaFrameBytes = frameBytes;
     dma_start_chunk(spi);
     return Bare_OK;
 }
@@ -394,11 +439,14 @@ BareM_StatusTypeDef SPI_Init(SPI_Driver *spi, SPI_BaudRatePrescaler prescaler)
 
     spi->dmaTxPtr     = NULL;
     spi->dmaRxPtr     = NULL;
-    spi->dmaRemaining = 0U;
-    spi->dmaChunk     = 0U;
-    spi->last_error   = Bare_OK;
-    spi->last_sr      = 0U;
-    spi->state        = SPI_READY;
+    spi->dmaRemaining  = 0U;
+    spi->dmaChunk      = 0U;
+    spi->dmaFrameBytes = 1U;
+    spi->nextHook      = NULL;
+    spi->doneHook      = NULL;
+    spi->last_error    = Bare_OK;
+    spi->last_sr       = 0U;
+    spi->state         = SPI_READY;
     return Bare_OK;
 }
 
@@ -429,7 +477,13 @@ void SPI_Abort(SPI_Driver *spi)
     NVIC_ClearPendingIRQ(spi->config->dmaTxIrq);
     NVIC_ClearPendingIRQ(spi->config->dmaRxIrq);
     spi->state = SPI_READY;
+    void *ctx;
+    SPI_DoneHook hook = take_hook(spi, &ctx);
     __set_PRIMASK(primask);
+
+    if (hook != NULL) {
+        hook(ctx, Bare_ERROR);              /* the upper driver must release its CS */
+    }
 }
 
 BareM_StatusTypeDef SPI_WaitReady(SPI_Driver *spi, uint32_t timeoutMs)
@@ -549,29 +603,43 @@ BareM_StatusTypeDef SPI_TransmitReceive(SPI_Driver *spi,
  *  DMA mode (non-blocking)
  * ========================================================================= */
 
+void SPI_SetDoneHook(SPI_Driver *spi, SPI_DoneHook hook, void *ctx)
+{
+    spi->nextCtx  = ctx;
+    spi->nextHook = hook;
+}
+
 BareM_StatusTypeDef SPI_Transmit_DMA(SPI_Driver *spi, const uint8_t *txData, uint32_t size)
 {
     if ((txData == NULL) || (size == 0U)) {
-        return Bare_ERROR;
+        return dma_refuse(spi, Bare_ERROR);
     }
-    return dma_begin(spi, SPI_BUSY_TX, txData, NULL, size);
+    return dma_begin(spi, SPI_BUSY_TX, txData, NULL, size, 1U);
+}
+
+BareM_StatusTypeDef SPI_Transmit16_DMA(SPI_Driver *spi, const uint16_t *txData, uint32_t count)
+{
+    if ((txData == NULL) || (count == 0U) || (((uintptr_t)txData & 1U) != 0U)) {
+        return dma_refuse(spi, Bare_ERROR);             /* half-word DMA needs 2-byte alignment */
+    }
+    return dma_begin(spi, SPI_BUSY_TX, (const uint8_t *)txData, NULL, count, 2U);
 }
 
 BareM_StatusTypeDef SPI_Receive_DMA(SPI_Driver *spi, uint8_t *rxData, uint32_t size)
 {
     if ((rxData == NULL) || (size == 0U)) {
-        return Bare_ERROR;
+        return dma_refuse(spi, Bare_ERROR);
     }
-    return dma_begin(spi, SPI_BUSY_RX, NULL, rxData, size);    /* NULL tx = dummy bytes */
+    return dma_begin(spi, SPI_BUSY_RX, NULL, rxData, size, 1U);    /* NULL tx = dummy bytes */
 }
 
 BareM_StatusTypeDef SPI_TransmitReceive_DMA(SPI_Driver *spi, const uint8_t *txData,
                                             uint8_t *rxData, uint32_t size)
 {
     if ((txData == NULL) || (rxData == NULL) || (size == 0U)) {
-        return Bare_ERROR;
+        return dma_refuse(spi, Bare_ERROR);
     }
-    return dma_begin(spi, SPI_BUSY_TX_RX, txData, rxData, size);
+    return dma_begin(spi, SPI_BUSY_TX_RX, txData, rxData, size, 1U);
 }
 
 /* =========================================================================
@@ -595,8 +663,9 @@ void SPI_IRQHandler(SPI_Driver *spi)
     close_transfer(s);
 
     uint32_t chunk = spi->dmaChunk;
-    if (spi->dmaTxPtr != NULL) { spi->dmaTxPtr += chunk; }
-    if (spi->dmaRxPtr != NULL) { spi->dmaRxPtr += chunk; }
+    uint32_t bytes = chunk * spi->dmaFrameBytes;
+    if (spi->dmaTxPtr != NULL) { spi->dmaTxPtr += bytes; }
+    if (spi->dmaRxPtr != NULL) { spi->dmaRxPtr += bytes; }
     spi->dmaRemaining -= chunk;
 
     if (spi->dmaRemaining != 0U) {
@@ -605,7 +674,8 @@ void SPI_IRQHandler(SPI_Driver *spi)
     }
 
     SPI_Status done = spi->state;
-    spi->state = SPI_READY;                 /* READY before the callback */
+    spi->state = SPI_READY;                 /* READY before the hook and the callback */
+    call_hook(spi, Bare_OK);
     if (done == SPI_BUSY_TX) {
         SPI_TxCpltCallback(spi);
     } else if (done == SPI_BUSY_RX) {
