@@ -1,3 +1,4 @@
 [submodule "Firmware/Middlewares/lvgl"]
 	path = Firmware/Middlewares/lvgl
 	url = https://github.com/lvgl/lvgl.git
+	shallow = true
