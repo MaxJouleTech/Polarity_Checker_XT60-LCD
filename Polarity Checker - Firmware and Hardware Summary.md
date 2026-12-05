@@ -29,7 +29,7 @@ XT60 → fuses F1/F2 → SS110 bridge → TVS (SMAJ51A) → LM5165Y → 3.3 V (d
 
 - **Lowest working voltage:** the LM5165 needs about 4.5 V at its VIN to keep 3.3 V regulated. With the two bridge diode drops added, that is **about 5 V at the XT60**. Below that the readings are still taken but the regulator starts to struggle, so the firmware shows "Low".
 - **Highest voltage:** set by the TVS. 51 V is its continuous rating, so 51 V is the true limit for the board; the regulator alone would accept 65 V.
-- **Current draw** (estimate): about 35–50 mA at 3.3 V, of which the backlight is about 20–30 mA. Through the buck that is roughly 10 mA from a 16 V pack. After the power-save shutdown, only the regulator's quiescent current and the MCU's Standby current remain (to be measured, see §4).
+- **Current draw** (estimate): about 35–50 mA at 3.3 V, of which the backlight is about 20–30 mA. Through the buck that is roughly 10 mA from a 16 V pack. After the power-save shutdown, only the regulator's quiescent current and the MCU's Standby current remain (not measured yet).
 
 ### 1.3 Measurement front end
 
@@ -215,12 +215,12 @@ No wake-up source is enabled: **unplugging and replugging is the only way to res
 - **Power saving instead of a power switch**: the board drains the pack it measures (about 10 mA from 16 V), so a lead left plugged in must not flatten a pack.
 - **Cell count is not guessed**: LCFX, LiPo, SVO and other chemistries are used, so voltage alone can't tell the cell count reliably.
 - **Per-element fades and dithering**: chosen after testing what actually looks right on this panel.
+- **No watchdog (decided 5 Dec 2026)**: every new connection is a power-up, so a frozen screen still shows the right polarity. Accepted risk: a hang (HardFault, LVGL assert, stuck DMA) would also stop the power-save shutdown. If a watchdog is ever added, the `IWDG_STDBY` option bit must be set to freeze it in Standby, otherwise it resets the board out of Standby.
 
 ---
 
-## 4. Status and open items
+## 4. Optional, later
 
-**Optional, later**
 - Backlight PWM on TIM5_CH4 (PB1, AF2) for adjustable brightness.
 - Readout protection (RDP level 1) on production units.
 - The display vendor's full init sequence (gamma, power), if BuyDisplay can supply it.
