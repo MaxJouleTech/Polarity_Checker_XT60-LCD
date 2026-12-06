@@ -12947,7 +12947,7 @@
 			(at -0.065 -3.15 0)
 			(layer "F.SilkS")
 			(hide yes)
-			(uuid "f09969c8-ec24-481e-9e3a-f13dfd007bb4")
+			(uuid "77f51c3d-f426-42ef-a10e-059cc7a8989f")
 			(effects
 				(font
 					(size 1 1)
@@ -12959,7 +12959,7 @@
 			(at 0 3.15 0)
 			(layer "F.Fab")
 			(hide yes)
-			(uuid "09f6b4e3-56cd-4feb-84c8-c9ce3c28506c")
+			(uuid "87ddf535-1f24-4846-a5d9-55e3e833425e")
 			(effects
 				(font
 					(size 1 1)
@@ -12971,7 +12971,7 @@
 			(at 0 0 0)
 			(layer "F.Fab")
 			(hide yes)
-			(uuid "2341d85e-3a31-4174-861d-c5262504f1f7")
+			(uuid "1734d3c9-943d-451d-b5a9-7fb8579c9b86")
 			(effects
 				(font
 					(size 1.27 1.27)
@@ -12982,7 +12982,7 @@
 			(at 0 0 0)
 			(layer "F.Fab")
 			(hide yes)
-			(uuid "b6eb629d-eef0-4f58-872b-ef7fb1b28890")
+			(uuid "f8c50497-1ae0-4bce-aa8e-df92269cb739")
 			(effects
 				(font
 					(size 1.27 1.27)
@@ -15969,17 +15969,16 @@
 		)
 	)
 	(footprint "new_library:ER-TFT0.90-1_Outline"
-		(locked yes)
 		(layer "B.Cu")
 		(uuid "af2e908f-de42-49ba-9f6b-519162f4e93f")
-		(at 122.2 56 -90)
+		(at 123.2 56 -90)
 		(descr "Mechanical outline of EastRising ER-TFT0.90-1 0.9in round 128x128 TFT (ST7735). Panel only, no pads; electrical connection via separate 12-pin 0.5mm FPC connector. Origin = centre of display circle. FPC drawn unfolded on F.Fab (approximate).")
 		(tags "TFT LCD round 0.9 ST7735 ER-TFT0.90-1 buydisplay")
 		(property "Reference" "REF**"
 			(at 0 14.125 90)
 			(layer "B.SilkS")
 			(hide yes)
-			(uuid "70a8cfec-1890-4b32-864a-f96fb2280583")
+			(uuid "db9f50e3-b307-4f8f-abaa-b400c3e57409")
 			(effects
 				(font
 					(size 1 1)
@@ -15991,7 +15990,7 @@
 		(property "Value" "ER-TFT0.90-1_Outline"
 			(at 0 -43.23 90)
 			(layer "B.Fab")
-			(uuid "23d76cb9-20f9-41dd-9670-8489fcb70d8d")
+			(uuid "9448aea7-86f2-4776-b231-75f4a58ad663")
 			(effects
 				(font
 					(size 1 1)
@@ -16004,7 +16003,7 @@
 			(at 0 0 90)
 			(layer "B.Fab")
 			(hide yes)
-			(uuid "1e838734-66b2-4cd8-84a5-3e71b885bd08")
+			(uuid "5074d59a-9999-4709-8cad-fc4e4d3e3087")
 			(effects
 				(font
 					(size 1.27 1.27)
@@ -16016,7 +16015,7 @@
 			(at 0 0 90)
 			(layer "B.Fab")
 			(hide yes)
-			(uuid "e41f3e7c-b0ee-4825-950d-bbeb2aba8a21")
+			(uuid "66b4e6a7-e7cb-41ac-9124-c3b4c321b329")
 			(effects
 				(font
 					(size 1.27 1.27)
@@ -22849,38 +22848,6 @@
 		)
 	)
 	(zone
-		(net "/VIN")
-		(layer "F.Cu")
-		(hatch none 0.1)
-		(priority 30000)
-		(attr
-			(teardrop
-				(type padvia)
-			)
-		)
-		(connect_pads yes
-			(clearance 0)
-		)
-		(min_thickness 0.0254)
-		(fill yes
-			(island_removal_mode 1)
-		)
-		(polygon
-			(pts
-				(xy 128.6 72.58731) (xy 128.8 72.58731) (xy 128.83731 72.337313) (xy 128.7 72.024) (xy 128.56269 72.337313)
-			)
-		)
-		(filled_polygon
-			(layer "F.Cu")
-			(pts
-				(xy 128.704696 72.042431) (xy 128.710716 72.048451) (xy 128.835956 72.334224) (xy 128.836812 72.340647)
-				(xy 128.801488 72.577337) (xy 128.796877 72.585014) (xy 128.789916 72.58731) (xy 128.610084 72.58731)
-				(xy 128.601811 72.583883) (xy 128.598512 72.577337) (xy 128.584228 72.481631) (xy 128.563187 72.340644)
-				(xy 128.564042 72.334226) (xy 128.689284 72.04845) (xy 128.695743 72.042249)
-			)
-		)
-	)
-	(zone
 		(locked yes)
 		(layer "F.Cu")
 		(uuid "173c87d5-4a7f-4552-b081-ce8084d674e8")
@@ -22973,6 +22940,38 @@
 		(polygon
 			(pts
 				(xy 108.8 38.5) (xy 108.8 41.2) (xy 110.6 41.2) (xy 110.7 41.1) (xy 110.7 38.5)
+			)
+		)
+	)
+	(zone
+		(net "/VIN")
+		(layer "F.Cu")
+		(hatch none 0.1)
+		(priority 30000)
+		(attr
+			(teardrop
+				(type padvia)
+			)
+		)
+		(connect_pads yes
+			(clearance 0)
+		)
+		(min_thickness 0.0254)
+		(fill yes
+			(island_removal_mode 1)
+		)
+		(polygon
+			(pts
+				(xy 128.6 72.58731) (xy 128.8 72.58731) (xy 128.83731 72.337313) (xy 128.7 72.024) (xy 128.56269 72.337313)
+			)
+		)
+		(filled_polygon
+			(layer "F.Cu")
+			(pts
+				(xy 128.704696 72.042431) (xy 128.710716 72.048451) (xy 128.835956 72.334224) (xy 128.836812 72.340647)
+				(xy 128.801488 72.577337) (xy 128.796877 72.585014) (xy 128.789916 72.58731) (xy 128.610084 72.58731)
+				(xy 128.601811 72.583883) (xy 128.598512 72.577337) (xy 128.584228 72.481631) (xy 128.563187 72.340644)
+				(xy 128.564042 72.334226) (xy 128.689284 72.04845) (xy 128.695743 72.042249)
 			)
 		)
 	)
