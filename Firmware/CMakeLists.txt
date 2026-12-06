@@ -11,9 +11,19 @@ file(GLOB APP_SOURCES CONFIGURE_DEPENDS ${CMAKE_SOURCE_DIR}/Src/*.c)
 # Build month for the INFO command (version.h): build_info.c is written again at every
 # build by cmake/build_info.cmake. That small file is then recompiled and the firmware
 # relinked every time, even when nothing else changed (a second or so).
+# The step runs cmake itself, by its FULL path: with the STM32Cube extension,
+# ${CMAKE_COMMAND} can be a short name ("cube-cmake") that exists only inside VS Code,
+# so a build started from a plain PowerShell window could not find it. CMAKE_ROOT is
+# always the real cmake installation (<install>/share/cmake-x.y), its program is in
+# <install>/bin.
 set(BUILD_INFO_C ${CMAKE_BINARY_DIR}/build_info.c)
+get_filename_component(CMAKE_INSTALL_BIN "${CMAKE_ROOT}/../../bin" ABSOLUTE)
+find_program(BUILD_INFO_CMAKE NAMES cmake HINTS "${CMAKE_INSTALL_BIN}" NO_DEFAULT_PATH)
+if(NOT BUILD_INFO_CMAKE)
+    set(BUILD_INFO_CMAKE ${CMAKE_COMMAND})
+endif()
 add_custom_target(build_info
-    COMMAND ${CMAKE_COMMAND} -DOUT=${BUILD_INFO_C} -P ${CMAKE_SOURCE_DIR}/cmake/build_info.cmake
+    COMMAND "${BUILD_INFO_CMAKE}" -DOUT=${BUILD_INFO_C} -P ${CMAKE_SOURCE_DIR}/cmake/build_info.cmake
     BYPRODUCTS ${BUILD_INFO_C}
     VERBATIM
 )
