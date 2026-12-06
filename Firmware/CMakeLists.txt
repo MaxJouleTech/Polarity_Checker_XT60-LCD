@@ -28,6 +28,11 @@ target_compile_options(${PROJECT_NAME} PRIVATE
     $<$<CONFIG:Release>:-Os -g>
 )
 
+# Communication drivers always optimised (-O2), like LVGL: their interrupt handlers
+# must keep up with Mbaud rates in Debug builds too (-O0 makes them ~3x slower).
+# Breakpoints inside them may then jump around; set them in the callbacks instead.
+set_source_files_properties(${CMAKE_SOURCE_DIR}/Src/uart.c PROPERTIES COMPILE_OPTIONS "-O2")
+
 # ---- LVGL (Middlewares/lvgl, git submodule at tag v9.6.0) -------------------
 # Built as its own library, always optimised (-O2): the UI stays fluid in Debug
 # builds too, while the application code keeps -O0 for easy debugging.

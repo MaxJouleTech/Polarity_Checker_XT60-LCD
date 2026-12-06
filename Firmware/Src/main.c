@@ -8,8 +8,9 @@
  *   - measurement every 100 ms (ADC1: probes A/B + internal reference)
  *   - polarity shown after 3 identical readings in a row (debounce, ~0.3 s)
  *   - voltage figure: average of the readings, updated every 500 ms (VOLT_DISPLAY_MS)
- *   - screen: coloured ring + state word, battery voltage
+ *   - screen: coloured ring + state word, battery voltage, which contact is +
  *   - power saving: after 10 min a 60 s countdown, then fade-out and Standby (replug to restart)
+ *   - voltage calibration from a PC terminal over the UART (9600 baud): see calmode.h
  *
  * Debugger: 'meas' (last measurement), 'shown_state', 'shown_mv', 'meas_status', 'meas_count'.
  */
@@ -23,6 +24,8 @@
 #include "lv_port.h"
 #include "polarity.h"
 #include "ui.h"
+#include "calmode.h"        /* calibration over the UART; the UART driver itself: see the
+                               QUICK START at the top of uart.h (uart.h / uart.c) */
 
 #define LV_MAX_SLEEP_MS     10U
 #define MEASURE_PERIOD_MS   100U    /* polarity reacts fast: 3 readings = 0.3 s */
@@ -88,6 +91,7 @@ static void measure(void)
     shown_state = Polarity_Stable((meas_status == Bare_OK) ? r.state : POL_NONE);
     meas = r;
     meas_count++;
+    CalMode_OnMeasure(&r, meas_status);         /* calibration: 3-second average of a point */
 
     if (meas_status == Bare_OK) {
         volt_sum += r.vbat_mv;
@@ -102,7 +106,8 @@ static void update_voltage(uint32_t force)
     if ((force != 0U) || (volt_n >= VOLT_AVG_COUNT)) {
         if (volt_n != 0U) {
             int32_t n = (int32_t)volt_n;
-            shown_mv  = (volt_sum >= 0) ? ((volt_sum + n / 2) / n) : ((volt_sum - n / 2) / n);
+            int32_t avg = (volt_sum >= 0) ? ((volt_sum + n / 2) / n) : ((volt_sum - n / 2) / n);
+            shown_mv  = CalMode_Correct(avg);   /* calibration correction (none until saved) */
         }
         volt_sum = 0;
         volt_n   = 0U;
@@ -153,6 +158,9 @@ int main(void)
     ui_update(shown_state, shown_mv, meas_status);
     lv_timer_handler();
 
+    (void)CalMode_Init();                       /* UART 9600: calibration commands */
+
+    uint32_t power_ref = 0U;                    /* power-saving time counts from here */
     last = tick_ms();
     for (;;) {
         if ((tick_ms() - last) >= MEASURE_PERIOD_MS) {
@@ -162,8 +170,15 @@ int main(void)
             ui_update(shown_state, shown_mv, meas_status);
         }
 
-        /* Power saving: warning with countdown, then off. tick_ms() counts from power-up. */
-        uint32_t up = tick_ms();
+        CalMode_Poll();                         /* calibration commands from the PC */
+
+        /* Power saving: warning with countdown, then off. Counts from power-up, and
+         * starts again from zero after calibration mode (paused while calibrating). */
+        if (CalMode_Active() != 0U) {
+            power_ref = tick_ms();
+            ui_power_warning_cancel();          /* CAL sent during the countdown */
+        }
+        uint32_t up = tick_ms() - power_ref;
         if (up >= POWER_SAVE_AFTER_MS) {
             uint32_t into = up - POWER_SAVE_AFTER_MS;
             if (into < (POWER_SAVE_WARN_S * 1000UL)) {
