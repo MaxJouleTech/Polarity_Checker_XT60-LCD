@@ -15969,6 +15969,7 @@
 		)
 	)
 	(footprint "new_library:ER-TFT0.90-1_Outline"
+		(locked yes)
 		(layer "B.Cu")
 		(uuid "af2e908f-de42-49ba-9f6b-519162f4e93f")
 		(at 123.2 56 -90)
