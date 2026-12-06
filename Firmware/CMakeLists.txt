@@ -8,8 +8,19 @@ set(CMAKE_EXPORT_COMPILE_COMMANDS ON)       # IntelliSense / clangd
 
 file(GLOB APP_SOURCES CONFIGURE_DEPENDS ${CMAKE_SOURCE_DIR}/Src/*.c)
 
+# Build month for the INFO command (version.h): build_info.c is written again at every
+# build by cmake/build_info.cmake. That small file is then recompiled and the firmware
+# relinked every time, even when nothing else changed (a second or so).
+set(BUILD_INFO_C ${CMAKE_BINARY_DIR}/build_info.c)
+add_custom_target(build_info
+    COMMAND ${CMAKE_COMMAND} -DOUT=${BUILD_INFO_C} -P ${CMAKE_SOURCE_DIR}/cmake/build_info.cmake
+    BYPRODUCTS ${BUILD_INFO_C}
+    VERBATIM
+)
+
 add_executable(${PROJECT_NAME}
     ${APP_SOURCES}
+    ${BUILD_INFO_C}
     ${CMAKE_SOURCE_DIR}/system_stm32c5xx.c
     ${CMAKE_SOURCE_DIR}/startup_stm32c551xx.c
 )
@@ -21,6 +32,7 @@ target_include_directories(${PROJECT_NAME} PRIVATE
 )
 
 target_compile_definitions(${PROJECT_NAME} PRIVATE STM32C551xx)
+add_dependencies(${PROJECT_NAME} build_info)
 
 target_compile_options(${PROJECT_NAME} PRIVATE
     -Wall -Wextra -ffunction-sections -fdata-sections

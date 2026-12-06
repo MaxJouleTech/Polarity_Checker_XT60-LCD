@@ -58,6 +58,9 @@ Cal_Result Cal_AddPoint(int32_t true_mv, float measured_mv);
 /* Checks that only need the PC's value (count, range, spacing): done before measuring,
  * so a wrong value is refused at once instead of after 3 s. CAL_ACCEPTED = go ahead. */
 Cal_Result Cal_CheckTrue(int32_t true_mv);
+/* UNDO: remove the last point added. Returns 1 and its PC value in *true_mv, or 0 if
+ * there is no point. */
+uint32_t   Cal_RemoveLast(int32_t *true_mv);
 /* Best line through the points collected so far (valid = 0 if none) */
 Cal_Line   Cal_FitPoints(void);
 

@@ -101,6 +101,17 @@ Cal_Result Cal_AddPoint(int32_t true_mv, float measured_mv)
     return CAL_ACCEPTED;
 }
 
+uint32_t Cal_RemoveLast(int32_t *true_mv)
+{
+    if (n_pts == 0U) {
+        return 0U;
+    }
+    n_pts--;
+    float y = pts[n_pts].y_mv;
+    *true_mv = (int32_t)((y >= 0.0f) ? (y + 0.5f) : (y - 0.5f));
+    return 1U;
+}
+
 Cal_Line Cal_FitPoints(void)
 {
     return fit(pts, n_pts);

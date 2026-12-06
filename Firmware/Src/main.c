@@ -10,7 +10,8 @@
  *   - voltage figure: average of the readings, updated every 500 ms (VOLT_DISPLAY_MS)
  *   - screen: coloured ring + state word, battery voltage, which contact is +
  *   - power saving: after 10 min a 60 s countdown, then fade-out and Standby (replug to restart)
- *   - voltage calibration from a PC terminal over the UART (9600 baud): see calmode.h
+ *   - voltage calibration from a PC terminal over the UART (115200 baud): see calmode.h;
+ *     stored in the last flash page (calstore.h), loaded at power-up
  *
  * Debugger: 'meas' (last measurement), 'shown_state', 'shown_mv', 'meas_status', 'meas_count'.
  */
@@ -39,7 +40,7 @@
 /* Power saving: the checker is powered by the battery it measures. After POWER_SAVE_AFTER_MS
  * connected, a warning counts down POWER_SAVE_WARN_S seconds, then the screen fades out and
  * the board goes to Standby (backlight off by R13, display asleep, MCU off). Unplug and
- * plug in again to restart. */
+ * plug in again to restart. A command from the PC (calmode.h) starts the time again. */
 #define POWER_SAVE_AFTER_MS (10UL * 60UL * 1000UL)  /* 10 min */
 #define POWER_SAVE_WARN_S   60U                     /* countdown, seconds */
 #define POWER_OFF_FADE_MS   300U
@@ -131,6 +132,10 @@ int main(void)
 
     lv_port_init();
 
+    /* Calibration stored in flash loaded now, so the very first voltage shown is already
+     * corrected; UART 115200 listening for calibration commands */
+    (void)CalMode_Init();
+
     /* Start-up logo: drawn first, then the backlight comes on */
     ui_splash();
     lv_timer_handler();
@@ -158,8 +163,6 @@ int main(void)
     ui_update(shown_state, shown_mv, meas_status);
     lv_timer_handler();
 
-    (void)CalMode_Init();                       /* UART 9600: calibration commands */
-
     uint32_t power_ref = 0U;                    /* power-saving time counts from here */
     last = tick_ms();
     for (;;) {
@@ -172,11 +175,12 @@ int main(void)
 
         CalMode_Poll();                         /* calibration commands from the PC */
 
-        /* Power saving: warning with countdown, then off. Counts from power-up, and
-         * starts again from zero after calibration mode (paused while calibrating). */
-        if (CalMode_Active() != 0U) {
+        /* Power saving: warning with countdown, then off. Counts from power-up; paused
+         * while in calibration mode, and starts again from zero after it and after any
+         * command from the PC (READ, HELP...: someone is using the board). */
+        if ((CalMode_CommandSeen() != 0U) || (CalMode_Active() != 0U)) {
             power_ref = tick_ms();
-            ui_power_warning_cancel();          /* CAL sent during the countdown */
+            ui_power_warning_cancel();          /* command sent during the countdown */
         }
         uint32_t up = tick_ms() - power_ref;
         if (up >= POWER_SAVE_AFTER_MS) {

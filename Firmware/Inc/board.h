@@ -45,4 +45,8 @@
 
 void board_init(void);                      /* GPIO port clocks */
 
+/* Unique 96-bit chip ID, written by ST at manufacturing (different on every chip):
+ * uid[0] = bits 31..0, uid[1] = bits 63..32, uid[2] = bits 95..64 */
+void board_uid(uint32_t uid[3]);
+
 #endif /* BOARD_H */

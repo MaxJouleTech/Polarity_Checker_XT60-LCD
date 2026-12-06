@@ -22,11 +22,18 @@ HEAP_SIZE = 0x200;
 STACK_SIZE = 0x2000;   /* 8 KB: LVGL rendering needs several KB (ST default was 1 KB) */
 
 
+/* ROM ends 8 KB early: the last flash page (0x0807E000, end of bank 2) is the CALIB
+ * region, where calstore.c keeps the voltage calibration. Nothing is linked there, and
+ * a normal firmware download (which erases only the pages it writes) leaves it alone. */
 MEMORY
 {
-  ROM (rx) : org = 0x8000000, len = 0x80000
+  ROM (rx) : org = 0x8000000, len = 0x80000 - 0x2000
+  CALIB (r) : org = 0x807E000, len = 0x2000
   RAM (xrw) : org = 0x20000000, len = 0x20000
 }
+
+__calib_start = ORIGIN(CALIB);
+__calib_size  = LENGTH(CALIB);
 
 SECTIONS
 {

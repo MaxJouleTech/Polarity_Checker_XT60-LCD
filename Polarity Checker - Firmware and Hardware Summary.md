@@ -1,8 +1,8 @@
 # Polarity Checker XT60-LCD — Hardware and Firmware Summary
 
-*Board V1 (Pol_Checker_1) · firmware status as of 5 December 2026 · Max Joule*
+*Board V1 (Pol_Checker_1) · firmware V1.0, status as of 6 December 2026 · Max Joule*
 
-The Polarity Checker plugs into a battery pack's XT60 lead and shows, on a small round display, whether the lead is wired the right way round (**OK**) or **REVERSED**, plus the pack voltage. It is meant for operators assembling packs, so a miswired lead is caught before it is connected to anything. The board has no battery of its own: it is powered by the pack it measures, through a diode bridge, so it works whichever way the lead is wired.
+The Polarity Checker plugs into a battery pack's XT60 lead and shows, on a small round display, whether the lead is wired the right way round (**OK**) or **REVERSED**, plus the pack voltage. It is meant for operators assembling packs, so a miswired lead is caught before it is connected to anything. The board has no battery of its own: it is powered by the pack it measures, through a diode bridge, so it works whichever way the lead is wired. The voltage reading can be calibrated from a PC terminal over the UART (section 2.12).
 
 ---
 
@@ -57,7 +57,7 @@ Measurable probe range: about −15.4 V to +63.8 V per probe, so the full 0–51
 | BL_PWM              | PB1 (pin 15)                | Backlight on/off (GPIO now; TIM5_CH4 AF2 available for PWM) |
 | ADC_A               | PA0 (pin 6)                 | ADC1 IN0, probe A                                           |
 | ADC_B               | PA1 (pin 7)                 | ADC1 IN1, probe B                                           |
-| USART1_TX / RX      | PB6 / PB7 (pins 29/30), AF7 | Debug UART to the STLINK-V3 VCP (not used yet)              |
+| USART1_TX / RX      | PB6 / PB7 (pins 29/30), AF7 | UART to the STLINK-V3 VCP: calibration commands, 115200 8N1 |
 | SWDIO / SWCLK / SWO | standard                    | Debug                                                       |
 
 ### 1.5 Debugging safely (from the schematic notes)
@@ -79,18 +79,21 @@ Measurable probe range: about −15.4 V to +63.8 V per probe, so the full 0–51
   - all `Src/*.c` are picked up automatically (GLOB with CONFIGURE_DEPENDS), so new files need no CMake change;
   - LVGL is built as its own static library, always at **-O2**, so the UI stays smooth in Debug builds;
   - `LINK_DEPENDS` on the linker script, so editing the `.ld` relinks;
-  - post-build `objcopy` / `size` located with `find_program`.
+  - post-build `objcopy` / `size` located with `find_program`;
+  - a `build_info` target runs `cmake/build_info.cmake` at every build and writes `build_info.c` (build month for INFO). That small file is recompiled and the firmware relinked on every build, even when nothing else changed;
+  - `uart.c` always compiled at -O2 (also in Debug).
 - LVGL **9.6.0** is a git submodule in `Middlewares/lvgl`.
-- Flash use: about 213 KB of 512 KB.
+- Flash use: about 235 KB (Debug) / 225 KB (Release) of the 504 KB program area; the last 8 KB page is reserved for the calibration (section 2.12).
 
 ### 2.2 Source files
 
 | File                                 | Role                                                                                         |
 | ------------------------------------ | -------------------------------------------------------------------------------------------- |
-| `board.h / board.c`                  | Pin map, GPIO port clocks                                                                    |
+| `board.h / board.c`                  | Pin map, GPIO port clocks, `board_uid()` (96-bit chip ID)                                    |
 | `clock.h / clock.c`                  | 144 MHz clock, MPU region, ICACHE, 1 ms SysTick, `tick_ms()`, `delay_ms()` (sleeps with WFI) |
 | `gpio.h`                             | Small inline GPIO helpers                                                                    |
 | `spi.h / spi.c`                      | Reusable SPI driver for STM32C5 (polling + LPDMA)                                            |
+| `uart.h / uart.c`                    | Reusable UART driver for STM32C5 (polling, interrupt, LPDMA); used by `calmode.c`            |
 | `st7735.h / st7735.c`                | ST7735 display driver (blocking and non-blocking writes)                                     |
 | `lv_conf.h`, `lv_port.h / lv_port.c` | LVGL configuration and display port                                                          |
 | `adc.h / adc.c`                      | Reusable ADC1/ADC2 sequence driver with oversampling                                         |
@@ -98,8 +101,13 @@ Measurable probe range: about −15.4 V to +63.8 V per probe, so the full 0–51
 | `ui.h / ui.c`                        | All screens: logo, main screen, zones, power-save warning                                    |
 | `font_fandore_22.c`                  | Logo font subset ("Max Joule")                                                               |
 | `font_volt_28.c`                     | Voltage font: Montserrat Medium 28 subset with tabular digits                                |
+| `calib.h / calib.c`                  | Calibration maths: points, checks, least-squares line, apply                                 |
+| `calmode.h / calmode.c`              | UART commands (READ, CAL, UNDO, SAVE, CLEAR, HELP/INFO), calibration mode, replies           |
+| `calstore.h / calstore.c`            | Calibration storage in flash (record log, erase/program, CRC, ECC NMI handler)               |
+| `version.h`                          | Firmware name and version (`FW_VERSION "V1.0"`), build month                                 |
+| `cmake/build_info.cmake`             | Writes `build_info.c` (month and year) at every build                                        |
 | `main.c`                             | Start-up sequence, measurement loop, averaging, power saving                                 |
-| `stm32c551xe_flash.ld`               | Linker script, **stack 8 KB** (`STACK_SIZE = 0x2000`)                                        |
+| `stm32c551xe_flash.ld`               | Linker script, **stack 8 KB** (`STACK_SIZE = 0x2000`), CALIB region (last 8 KB page)         |
 
 ### 2.3 Clock, memory and the two HardFault lessons
 
@@ -120,6 +128,27 @@ Modelled on the earlier F4 drivers: **polling and DMA only, no interrupt-driven 
   - EOTIE is enabled only from the DMA transfer-complete interrupt (EOT also covers TXC).
   - LPDMA1: CH0 = TX (request 5), CH1 = RX (request 4); CTR2 holds REQSEL only; BNDT counts bytes (≤ 65535); clean stop = suspend → wait SUSPF → reset.
 - Display bus: SPI1 at 144 MHz / 8 = **18 MHz**.
+
+### 2.4b UART driver (reusable for future STM32C5 projects)
+
+Port of the earlier F4 driver (UART3 on STM32F469), rebuilt for the C5 USART and LPDMA and designed for high baud rates (5 Mbaud = 2 µs per byte). Same layout as the SPI driver: `UART_HwConfig` in flash, one `UART_Driver` instance per USART, BareM status codes, weak callbacks that receive the driver pointer.
+
+- Instances: USART1/2/3, UART4/5 (LPUART1 not supported). Instance `uart1`: PB6/PB7 AF7 to the STLINK-V3 virtual COM port, LPDMA1 CH2 = TX (request 13), CH3 = RX (request 12).
+- Setup: `UART_Init(&uart1, &UART_LINE_8N1(115200))`. Baud rate from SystemCoreClock and the APB prescaler (kernel clock = PCLK, the CCIPR1 reset value), PRESC for low rates, correct oversampling-by-8 formula, refuses > 2 % error. Exact at 144 MHz: 1, 2, 3, 4.5, 6, 9 Mbaud; 5 Mbaud gives 4.966 Mbaud (−0.7 %). Option `singleWire` (half-duplex on TX, needs a pull-up).
+- 8-byte TX and RX FIFOs always on: a received byte can wait 8 byte times (16 µs at 5 Mbaud) instead of 1.
+- Polling: `UART_Transmit`, `UART_Receive` (total timeout, count of bytes received), `UART_FlushRx`.
+- Interrupt: `UART_Transmit_IT` (one interrupt per 8 bytes, FIFO empty), `UART_ReceiveToIdle_IT` (one interrupt per 4 bytes, FIFO half full; ends when full or at line idle; re-arm in the callback), `UART_AbortTransmit`, `UART_AbortReceive`. Before the callback the FIFO is moved to an 8-byte holding area, so the callback has 8 byte times; held bytes start the next buffer. Callback time limit: 16 µs at 5 Mbaud, 8.9 µs at 9 Mbaud (memcpy only; heavy work in the main loop).
+- DMA: `UART_Transmit_DMA` (≤ 65 535 bytes); `UART_StartReceiveToIdle_DMA(uart, buf0, buf1, size)` (packet mode, two buffers: the DMA restarts on the other buffer before the callback, so the callback has a whole packet's time); `UART_StartReceiveToIdleOnly_DMA` (stream mode: circular buffer, chunks at idle, half and end, two callbacks on a wrap); `UART_StopReceiveToIdle_DMA`. RX channel high priority on the LPDMA.
+- Circular buffer without a circular bit: a one-word LPDMA linked-list item holds the buffer address; CLLR has only UDA set (ULL = 0), so the LPDMA reloads the destination and BNDT at the end of each block and never completes.
+- `UART_DeInit`: stops any transfer, disables the USART and its DMA interrupts, resets its LPDMA channels (LPDMA clock kept for the display), RCC reset + clock off, pins back to analog through the optional `lowLevelDeInit`, states RESET. **Not yet run on the board**; its self-test is ready (UART_DeInit_Test_v3).
+- Documentation: `uart.h` = how to use (quick start for each mode, what decides where a message ends, how long data given to a callback stays valid, stopping); `uart.c` = how it works inside (register sequences, diagrams, reasons, recipe to add another instance).
+- In stream mode IDLE only delivers sooner; message ends must come from the data (length, `\n`, COBS). Stop / Abort / DeInit give no final callback: bytes after the last callback are dropped. A ring overwrite (application too slow) is not detected.
+- `uart.c` is always compiled at -O2 (CMake `set_source_files_properties`), also in Debug.
+- Used by the Polarity Checker for the calibration commands (`calmode.c`: stream mode, 64-byte ring, 115200 baud, replies with `UART_Transmit_DMA`, `UART_ErrorCallback` throws away damaged bytes). Also intended for reuse in the next project (STM32C552); `main.c` has a comment pointing to the quick start in `uart.h`.
+- Changes from the F4 driver: no malloc (Init and ISR), per-instance callbacks, CR1/CR3 read-modify-write protected against the interrupt, every wait bounded, BUSY instead of an endless wait in Transmit_DMA, no "-1" in the interrupt receive, FIFOs, ping-pong packet mode, bytes beyond a full packet kept for the next one (the F4 dropped them).
+- Errors: `rx_errors`, `last_error`, `last_isr` and `UART_ErrorCallback`. Interrupt mode restarts the packet; DMA mode keeps the byte.
+- Verified on the board (6 Dec 2026), self-test in single-wire mode, 2000 random bytes per test, display SPI DMA running as load, 7 TX/RX combinations (polling, IT, DMA packet, DMA stream): all pass at 5 Mbaud and 9 Mbaud, at full line speed (4030–4036 µs and 2225–2229 µs). Earlier at 115200 with Hercules: echo, timeouts, abort, ring wrap offsets, 200-byte burst, framing errors counted at 57600.
+- Large messages (e.g. 2 KB from a PC): stream mode with a 256-byte ring, the callback appends each chunk to the application's 2 KB assembly buffer (two buffers ping-pong), message end from the data (COBS 0x00 for binary, `\n` for text), not from line idle (USB-serial adapters pause mid-message).
 
 ### 2.5 ST7735 display driver
 
@@ -157,9 +186,12 @@ Modelled on the earlier F4 drivers: **polling and DMA only, no interrupt-driven 
 | Voltage update            | every 500 ms, average of exactly 5 readings | `VOLT_DISPLAY_MS`, `VOLT_AVG_COUNT` |
 | Readings during the logo  | every 50 ms                                 | `LOGO_MEASURE_MS`                   |
 | Logo before the crossfade | 250 ms                                      | `LOGO_MS`                           |
-| Power-save warning starts | 10 min after power-up                       | `POWER_SAVE_AFTER_MS`               |
+| Power-save warning starts | 10 min after power-up or the last command   | `POWER_SAVE_AFTER_MS`               |
 | Countdown                 | 60 s                                        | `POWER_SAVE_WARN_S`                 |
 | Final fade-out            | 300 ms                                      | `POWER_OFF_FADE_MS`                 |
+| Calibration point         | 30 readings = 3 s                           | `calmode.c`: `CAL_AVG_COUNT`        |
+| Calibration mode timeout  | 10 min without a command                    | `calmode.c`: `IDLE_EXIT_MS`         |
+| READ average              | last 10 readings = 1 s                      | `calmode.c`: `READ_AVG_COUNT`       |
 
 Because readings are taken during the logo, the debounce is already complete when the main screen appears, so "OK" and the voltage appear together.
 
@@ -188,7 +220,9 @@ Because readings are taken during the logo, the debounce is already complete whe
 The Low / orange / High zones apply to the OK state. All have 300 mV hysteresis (Low clears at 5.3 V, orange at 48.7 V, High at 50.7 V), so the display doesn't flicker at a boundary.
 
 **Power-save warning**
-After 10 minutes connected, the voltage and labels are replaced by "Power-saving / will turn off / in N sec", counting down 60 s. The ring keeps its polarity colour.
+After 10 minutes connected, the voltage and labels are replaced by "Power-saving / will turn off / in N sec", counting down 60 s. The ring keeps its polarity colour. The time is paused in calibration mode, and any command from the PC starts it again from zero (and cancels a countdown already showing).
+
+The calibration screens are described in section 2.12.
 
 ### 2.10 Power-save shutdown
 
@@ -204,6 +238,54 @@ No wake-up source is enabled: **unplugging and replugging is the only way to res
 - **Montserrat** (voltage and labels): SIL Open Font License — fine for a commercial product.
 - **Fandore** (logo): the font file says "Copyright 2022 Gelasmantra". **Check that a commercial licence covers use in a product** before production.
 
+### 2.12 Voltage calibration over the UART
+
+The voltage reading can be corrected from a PC terminal (Hercules, PuTTY...) on the STLINK-V3 virtual COM port. Without a calibration the reading is used as measured.
+
+**Terminal settings:** 115200 baud, 8N1, no flow control. One command per line, ended by CR and/or LF. Commands are case-insensitive. In Hercules: click Send, then press Enter in the main window; or put `$0D$0A` after the command in the Send box. The board never sends anything on its own, with one exception (the calibration-mode timeout below).
+
+| Command        | What it does                                                                                                              |
+| -------------- | ------------------------------------------------------------------------------------------------------------------------- |
+| `READ`         | Voltage now (average of the last 1 s, as on the screen) with the polarity; the raw value too when a correction is in use  |
+| `CAL`          | Calibration mode: the screen shows "CAL", earlier points cleared; the answer explains the values and tells what is stored |
+| `CAL <volts>`  | Add a point: the battery voltage measured with a good meter at the XT60, e.g. `CAL 24.00`. Also enters calibration mode   |
+| `UNDO`         | During the 3 s of measuring: stop it. Otherwise: remove the last accepted point. Calibration mode only                    |
+| `SAVE`         | Once, after the last point: the line through all the points is stored in flash, then back to the main screen              |
+| `CLEAR`        | Remove all calibration points: no more correction (stored in flash too)                                                   |
+| `HELP`, `INFO` | Name, version, build month, chip ID, calibration stored, list of commands (same text for both)                            |
+
+**Points.** 1 to 4 points. A value has 0 to 3 decimals, "." or ",", optional "V" at the end (`24`, `24.5`, `24,50`, `24.000 V`); answers and screen use 2 decimals. Checked before measuring: 5–51 V, at least 3 V from the other points, at most 4. The board then averages 30 readings (3 s), all with polarity OK, and checks: PC value within 1 V of the reading, and the resulting line plausible (|gain − 1| ≤ 2 %, |offset| ≤ 1 V). Every refusal is answered with its reason.
+
+**Maths.** corrected = gain × measured + offset, least squares through the points (1 point = offset only, gain 1). The same line is applied to the signed reading V_A − V_B, so REVERSED is not calibrated separately. While in calibration mode, the big number on the screen is corrected by the line through the points so far (what SAVE would give).
+
+**Screens.**
+- Calibration mode: title "CAL" / "CAL n" in yellow (0xFFD740), voltage near the centre, bottom row with the PC's value in light blue. Ring khaki 0x6B6B2B (red if REVERSED, orange on a measurement error, grey with no battery).
+- While a point is measured (3 s) the bottom row blinks 150 ms on / 75 ms off; then "24.00 V ✓" in light blue, or "refused" in red.
+- After SAVE, for 2 s: only "Calibration" / "saved" (large, light green 0x81C784) / "n point(s)", with the khaki ring erasing counterclockwise; then the main screen.
+- A failed flash write shows "flash error" in red and stays in calibration mode (SAVE can be sent again).
+
+**Leaving calibration mode:** SAVE (after the 2 s screen); 10 minutes without any command (the points not saved are dropped and the board says so on the terminal: the only message it sends on its own); unplugging (nothing saved). Power saving is paused while in calibration mode.
+
+**Storage in flash (`calstore.c`).**
+- The last 8 KB page of the program flash, 0x0807E000 (bank 2, page 31). The linker script reserves it as the CALIB region (`ROM` is 8 KB shorter; symbols `__calib_start`, `__calib_size`), so no code can be placed there. The firmware runs from bank 1, so writing bank 2 doesn't stall it.
+- A log of 32-byte records (two 128-bit flash words): magic "CAL1", save counter, gain, offset, valid flag, number of points, spare, CRC-32. Every SAVE or CLEAR adds a record after the last one; at power-up the last valid record is used. 256 records per page; when full, the page is erased and the log starts again (2.5 million saves over the 10 000 erase cycles).
+- SAVE writes the record and reads it back before using the new line; if the write fails, the old calibration stays and the answer gives FLASH_SR.
+- Power loss during a save: the half-written record fails its CRC (or raises an ECC double error, an NMI; `NMI_Handler` in `calstore.c` notes it and returns) and is skipped, so the previous calibration stays.
+- Loaded in `CalMode_Init()`, called before the start-up logo, so the first voltage shown is already corrected.
+- A normal firmware download (ST-LINK, CubeProgrammer, VS Code) erases only the pages it writes, so the calibration should survive updates (to check once on the board). A full chip erase removes it.
+- The chip's separate data area (64 KB extended user flash at 0x08400000 with 2 KB pages, or 48 KB high-cycle data flash at 0x09000000 with 1.5 KB pages when the EDATA_EN option bit is set) is not used: the endurance isn't needed, no option byte has to be programmed, and the erase/program sequence is the standard one. Cost: 8 KB of program space. `calstore.h` explains what would change to move there.
+
+**Command input (`calmode.c`).**
+- Received in DMA stream mode; the interrupt callback only assembles lines (max 31 characters), and the main loop executes them.
+- Printable characters only; Backspace / DEL delete the last character; other control codes, 0x00, 0xFF are ignored.
+- A byte flagged damaged by the UART (framing or noise error: wrong baud rate in the terminal, or a glitch on the line) throws away the bytes delivered with it and the line typed so far.
+- Characters sent without Enter stay in the line until the next Enter. An unknown command is answered with the text received, e.g. `unknown command "REAREAD": send HELP for the list`, which shows any stray characters.
+- Replies are sent by DMA from a 1024-byte buffer (HELP is about 890 characters, 77 ms at 115200); a new reply waits at most 150 ms for the previous one.
+
+**Version and identification.** `version.h`: `FW_NAME "Polarity Checker"`, `FW_VERSION "V1.0"` (by hand for each release: V1.0, V1.1... V2.0). The build month ("Dec 2026") comes from `cmake/build_info.cmake`; the month name is taken from a fixed list, not from the PC's language. The chip ID is the 96-bit factory unique ID (`board_uid()`, read from the non-cacheable factory area set up by the MPU).
+
+**Tests.** A PC test program (calmode, calib and calstore compiled for the PC, with the flash simulated in RAM including torn writes and ECC errors, and 115200-baud send times) runs 65 checks. On the board, HELP / INFO, READ and command input were checked with Hercules (6 Dec 2026).
+
 ---
 
 ## 3. Design decisions worth remembering
@@ -215,6 +297,10 @@ No wake-up source is enabled: **unplugging and replugging is the only way to res
 - **Power saving instead of a power switch**: the board drains the pack it measures (about 10 mA from 16 V), so a lead left plugged in must not flatten a pack.
 - **Cell count is not guessed**: LCFX, LiPo, SVO and other chemistries are used, so voltage alone can't tell the cell count reliably.
 - **Per-element fades and dithering**: chosen after testing what actually looks right on this panel.
+- **Calibration over the UART, 1 to 4 points**: the 1 % bias resistors give an offset of up to about ±0.25 V on V_bat; a straight line through up to 4 points corrects offset and the small gain error. REVERSED uses the same line (only the small difference between the two probes is left).
+- **Calibration stored in the last page of program flash**, not in the separate data area: no option byte, endurance far beyond need (section 2.12).
+- **The board stays silent** on the UART until it receives a command (only exception: the 10-minute calibration-mode timeout).
+- **115200 baud** for the commands: the HELP text (about 890 characters) takes 77 ms instead of 0.9 s at 9600.
 - **No watchdog (decided 5 Dec 2026)**: every new connection is a power-up, so a frozen screen still shows the right polarity. Accepted risk: a hang (HardFault, LVGL assert, stuck DMA) would also stop the power-save shutdown. If a watchdog is ever added, the `IWDG_STDBY` option bit must be set to freeze it in Standby, otherwise it resets the board out of Standby.
 
 ---
@@ -224,7 +310,8 @@ No wake-up source is enabled: **unplugging and replugging is the only way to res
 - Backlight PWM on TIM5_CH4 (PB1, AF2) for adjustable brightness.
 - Readout protection (RDP level 1) on production units.
 - The display vendor's full init sequence (gamma, power), if BuyDisplay can supply it.
-- Use of the USART1 pads, e.g. for production test output.
+- 0.1 % bias resistors (47 kΩ) instead of 1 %: they would make the calibration mostly unnecessary.
+- Run the `UART_DeInit` self-test on the board (UART_DeInit_Test_v3).
 - One stale comment at the top of `main.c` ("which contact is +").
 
 ---
@@ -243,3 +330,8 @@ No wake-up source is enabled: **unplugging and replugging is the only way to res
 | Logo duration                                | `main.c`: `LOGO_MS`                                                |
 | Pins                                         | `board.h` only                                                     |
 | Display orientation / colour order / offsets | `st7735.c`: `lcd1` settings                                        |
+| Calibration limits (range, spacing, gain...) | `calib.h`: `CAL_MIN_MV`, `CAL_MAX_MV`, `CAL_MIN_SPACING_MV`...     |
+| Calibration baud rate, timeouts, averaging   | `calmode.c`: `CAL_BAUD`, `IDLE_EXIT_MS`, `CAL_AVG_COUNT`           |
+| Calibration screen colours, blink timing     | `ui.c`: `COLOR_CAL`, `RING_CAL`, `COLOR_SAVED`, `CAL_BLINK_*_MS`   |
+| Firmware version                             | `version.h`: `FW_VERSION`                                          |
+| Calibration flash page                       | `stm32c551xe_flash.ld`: CALIB region                               |
