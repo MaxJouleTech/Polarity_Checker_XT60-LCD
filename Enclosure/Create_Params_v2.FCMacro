@@ -1,0 +1,136 @@
+# Create_Params_v2.FCMacro
+# Creates (or rebuilds) the "Params" spreadsheet for the Polarity Checker enclosure.
+# Safe to run again: it clears the existing Params sheet and refills it.
+#
+# Coordinates follow the KiCad STEP export (board centre origin):
+#   X = board length (XT60 end at -X), Y = board width,
+#   Z = 0 on the display side of the board, components side toward +Z.
+#   The display side (front) faces -Z.
+#
+# Every value is written as a formula ("=...") so negative numbers
+# are read as quantities, not text. When editing by hand, always type
+# the unit (e.g. "2 mm"), otherwise FreeCAD stores a plain number.
+
+import FreeCAD as App
+
+doc = App.ActiveDocument
+if doc is None:
+    raise RuntimeError("Open Enclosure.FCStd first, then run this macro.")
+
+sh = doc.getObject("Params")
+if sh is None:
+    sh = doc.addObject("Spreadsheet::Sheet", "Params")
+else:
+    sh.clearAll()
+
+# (alias, formula, note). None as alias = section header.
+rows = [
+    (None, "BOARD", ""),
+    ("pcb_L", "=60 mm", "Board length (X)"),
+    ("pcb_W", "=40 mm", "Board width (Y)"),
+    ("pcb_T", "=1.6 mm", "Board thickness (model shows 1.51 = core only)"),
+    ("hole_d", "=2.2 mm", "Mounting hole diameter"),
+    ("hole_x", "=26 mm", "Hole centre X (+/-)"),
+    ("hole_y", "=16 mm", "Hole centre Y (+/-)"),
+
+    (None, "CASE", ""),
+    ("wall", "=2 mm", "Wall thickness"),
+    ("gap_side", "=0.3 mm", "Air between board edge and inner wall (3 sides)"),
+    ("corner_r", "=3 mm", "Outer corner radius (top view)"),
+    ("case_x0", "=-pcb_L / 2", "XT60 end: outer face flush with board edge and XT60 face"),
+    ("endwall_x1", "=case_x0 + wall", "XT60 end wall inner face (wall sits on the board)"),
+    ("case_x1", "=pcb_L / 2 + gap_side + wall", "Far end: outer face"),
+    ("case_L", "=case_x1 - case_x0", "Outer length"),
+    ("case_cx", "=(case_x0 + case_x1) / 2", "Case centre X (not the board centre)"),
+    ("case_W", "=pcb_W + 2 * (gap_side + wall)", "Outer width"),
+
+    (None, "FRONT (display side)", ""),
+    ("front_T", "=2 mm", "Front face thickness = display height, so glass is flush"),
+    ("disp_cx", "=5.2 mm", "Display centre X (after the +1 mm move)"),
+    ("disp_cy", "=0 mm", "Display centre Y"),
+    ("disp_d", "=24.84 mm", "Display glass diameter (round part)"),
+    ("disp_clear", "=0.15 mm", "Clearance per side around display"),
+    ("disp_base_x0", "=-7.43 mm", "Display back layer + tail, X start"),
+    ("disp_base_x1", "=19.72 mm", "Display back layer + tail, X end"),
+    ("disp_base_W", "=25.26 mm", "Display back layer width (Y)"),
+    ("disp_base_T", "=1 mm", "Depth of the wider pocket, from board face"),
+
+    (None, "PIN STEP (XT60 pins on display side)", ""),
+    ("pin_x0", "=-20.35 mm", "Pin zone X start"),
+    ("pin_x1", "=-12.35 mm", "Pin zone X end"),
+    ("pin_y", "=7 mm", "Pin zone half width (+/- Y)"),
+    ("pin_h", "=2 mm", "Pin + solder height above board"),
+    ("pin_air", "=0.5 mm", "Air above pins"),
+    ("pin_skin", "=1.2 mm", "Plastic over the pins"),
+    ("pin_margin", "=0.5 mm", "Extra around pins for solder fillets"),
+    ("step_h", "=pin_h + pin_air + pin_skin - front_T", "Step height above front face"),
+    ("step_x1", "=pin_x1 + pin_margin + pin_skin", "Step ends here (X), before display"),
+
+    (None, "BACK (component side)", ""),
+    ("xt60_h", "=8.4 mm", "XT60 height above board (tallest part)"),
+    ("back_air", "=1 mm", "Air above tallest part"),
+    ("back_T", "=2 mm", "Back face thickness"),
+    ("back_H", "=xt60_h + back_air + back_T", "Back shell height from board"),
+
+    (None, "XT60", ""),
+    ("xt60_y", "=7.75 mm", "XT60 body half width (+/- Y)"),
+    ("xt60_z0", "=1.9 mm", "Bottom of XT60 body (0.3 mm above board)"),
+    ("xt60_z1", "=10 mm", "Top of XT60 body"),
+    ("xt60_chamfer", "=1 mm", "D-shape corner chamfers (top side)"),
+    ("xt60_clear", "=0.4 mm", "Clearance around XT60 in the end wall"),
+    ("xt60_rear_x", "=-11.75 mm", "Rear face of XT60 (push rib goes here)"),
+
+    (None, "SCREWS", ""),
+    ("screw_d", "=2 mm", "M2 screws"),
+    ("boss_d", "=5 mm", "Boss diameter (parts are >= 3 mm from holes)"),
+
+    (None, "FLEX FOLD", ""),
+    ("fold_depth", "=1 mm", "Relief pocket depth over the fold (position TBD)"),
+
+    (None, "TOTALS", ""),
+    ("total_T", "=front_T + pcb_T + back_H", "Overall thickness (without step)"),
+]
+
+sh.set("A1", "Name")
+sh.set("B1", "Value")
+sh.set("C1", "Note")
+sh.setStyle("A1:C1", "bold")
+
+r = 2
+aliases = []
+for alias, value, note in rows:
+    if alias is None:
+        sh.set(f"A{r}", value)
+        sh.setStyle(f"A{r}", "bold")
+    else:
+        sh.set(f"A{r}", alias)
+        sh.set(f"B{r}", value)
+        sh.setAlias(f"B{r}", alias)
+        sh.set(f"C{r}", note)
+        aliases.append(alias)
+    r += 1
+
+sh.setColumnWidth("A", 130)
+sh.setColumnWidth("B", 90)
+sh.setColumnWidth("C", 420)
+
+doc.recompute()
+
+# Report any cell that did not evaluate to a length
+bad = []
+for a in aliases:
+    try:
+        v = sh.get(a)
+        if not hasattr(v, "Unit") or str(v.Unit) != str(App.Units.Length):
+            bad.append(f"{a} = {v!r}")
+    except Exception as e:
+        bad.append(f"{a}: {e}")
+
+if bad:
+    App.Console.PrintError("Params: problem cells:\n  " + "\n  ".join(bad) + "\n")
+else:
+    App.Console.PrintMessage(
+        f"Params OK: {len(aliases)} values. "
+        f"case {sh.get('case_L')} x {sh.get('case_W')}, "
+        f"step_h {sh.get('step_h')}, total_T {sh.get('total_T')}\n"
+    )
