@@ -1,0 +1,132 @@
+# -*- coding: utf-8 -*-
+# Add_Back_Text.FCMacro
+# Engraves two lines in Arial Bold into the outside of the back shell's roof,
+# near the top (the flex-slot end, same end as the front logo):
+#     Polarity checker
+#     5 – 51 V DC
+# and "XT60" near the bottom (the XT60 end), centred.
+#
+# Reading orientation: looking at the back of the device, XT60 at the bottom.
+# Run it once with Enclosure.FCStd open. To change it later, delete the
+# "BackText" pocket and "BackText_Sketch" in the tree, edit the values below, run again.
+
+import os
+import FreeCAD as App
+import Draft
+
+# Each block: (lines, top line first; centre of the block along X).
+# \u2013 is an en dash. Top edge of the case is at X 32.3, XT60 end at X -30.
+BLOCKS = [
+    (["Polarity checker", "5 \u2013 51 V DC"], 25.5),
+    (["XT60"], -25.4),   # same 3.4 mm margin from the bottom edge as the top block has from the top
+]
+CAP_H = 2.4           # mm, height of the capital letters (bold strokes ~0.48 mm: printable)
+LINE_GAP = 2.0        # mm, space between the lines
+CENTER_Y = 0.0        # mm, centred across the width
+DEPTH = 0.3           # mm, engraving depth (roof is 2 mm thick)
+BODY_LABEL = "Back"
+FONT_NAME = "arialbd.ttf"   # Arial Bold, present on every Windows PC
+
+doc = App.ActiveDocument
+if doc is None:
+    raise RuntimeError("Open Enclosure.FCStd first.")
+
+bodies = [o for o in doc.Objects if o.TypeId == "PartDesign::Body" and o.Label == BODY_LABEL]
+if not bodies:
+    raise RuntimeError("No body labelled '%s' found." % BODY_LABEL)
+body = bodies[0]
+
+params = doc.getObject("Params")
+if params is None:
+    cands = doc.getObjectsByLabel("Params")
+    params = cands[0] if cands else None
+if params is None:
+    raise RuntimeError("Params spreadsheet not found.")
+z_top = params.get("back_top")
+z_top = float(getattr(z_top, "Value", z_top))
+
+# --- find the font file ---------------------------------------------------
+search_dirs = [
+    r"C:\Windows\Fonts",
+    os.path.join(os.environ.get("LOCALAPPDATA", ""), "Microsoft", "Windows", "Fonts"),
+]
+if doc.FileName:
+    search_dirs.append(os.path.dirname(doc.FileName))
+font = None
+for d in search_dirs:
+    p = os.path.join(d, FONT_NAME)
+    if d and os.path.isfile(p):
+        font = p
+        break
+if font is None:
+    try:
+        from PySide import QtGui
+        font, _ = QtGui.QFileDialog.getOpenFileName(None, "Select Arial Bold (arialbd.ttf)", r"C:\Windows\Fonts", "Fonts (*.ttf *.otf)")
+    except Exception:
+        font = None
+if not font:
+    raise RuntimeError("Arial Bold (arialbd.ttf) not found.")
+
+# --- size: scale so that a capital H is CAP_H tall ------------------------
+ref = Draft.make_shapestring(String="H", FontFile=font, Size=10.0, Tracking=0.0)
+doc.recompute()
+h10 = ref.Shape.BoundBox.YLength
+doc.removeObject(ref.Name)
+if h10 <= 0:
+    raise RuntimeError("The text could not be built from the font file.")
+size = 10.0 * CAP_H / h10
+
+# Orientation for a viewer behind the device (looking toward -Z), XT60 at the bottom:
+# text reads along -Y, letter tops point to +X, text faces +Z (not mirrored).
+m = App.Matrix()
+m.A11, m.A12, m.A13 = 0, 1, 0
+m.A21, m.A22, m.A23 = -1, 0, 0
+m.A31, m.A32, m.A33 = 0, 0, 1
+rot = App.Rotation(m)
+
+shapes = []
+lengths = []
+for lines, center_x in BLOCKS:
+    n = len(lines)
+    block_h = n * CAP_H + (n - 1) * LINE_GAP
+    for i, line in enumerate(lines):
+        ss = Draft.make_shapestring(String=line, FontFile=font, Size=size, Tracking=0.0)
+        doc.recompute()
+        bb = ss.Shape.BoundBox
+        cx = bb.Center.x          # horizontal centre of the line
+        cy = CAP_H / 2.0          # middle of the capitals (baseline is at local y = 0)
+        line_x = center_x + block_h / 2 - CAP_H / 2 - i * (CAP_H + LINE_GAP)
+        # local (cx, cy) maps to global (cy, -cx)
+        ss.Placement = App.Placement(App.Vector(line_x - cy, CENTER_Y + cx, z_top), rot)
+        doc.recompute()
+        shapes.append(ss)
+        lengths.append(bb.XLength)
+
+sk = Draft.make_sketch(shapes, autoconstraints=False, name="BackText_Sketch")
+doc.recompute()
+body.addObject(sk)
+doc.recompute()
+
+v0 = body.Shape.Volume
+pk = body.newObject("PartDesign::Pocket", "BackText")
+pk.Profile = sk
+pk.Type = "Length"
+pk.Length = DEPTH
+doc.recompute()
+if v0 - body.Shape.Volume < 1e-3:
+    pk.Reversed = True
+    doc.recompute()
+removed = v0 - body.Shape.Volume
+
+sk.Visibility = False
+for ss in shapes:
+    doc.removeObject(ss.Name)
+doc.recompute()
+
+if removed < 1e-3:
+    App.Console.PrintError("BackText: the pocket removed nothing. Send a screenshot of the tree.\n")
+else:
+    App.Console.PrintMessage(
+        "BackText OK: %d lines, lengths %s mm, capitals %.1f mm, depth %.1f mm, %.1f mm3 removed.\n"
+        % (len(shapes), ", ".join("%.1f" % L for L in lengths), CAP_H, DEPTH, removed)
+    )

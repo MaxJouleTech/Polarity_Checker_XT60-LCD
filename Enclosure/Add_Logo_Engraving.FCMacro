@@ -1,0 +1,117 @@
+# Add_Logo_Engraving.FCMacro
+# Engraves "Max Joule" (Fandore font) into the display face of the Front body.
+#
+# Reading orientation: XT60 at the bottom, display face toward the viewer.
+# The text sits above the display, between the window bezel and the
+# screw countersinks, centred across the case width.
+#
+# Run it once with Enclosure.FCStd open. To change the text later, delete the
+# "Logo" pocket and "Logo_Sketch" in the tree, edit the values below, run again.
+
+import os
+import FreeCAD as App
+import Draft
+
+TEXT = "Max Joule"
+TARGET_LEN = 34.0     # mm, overall text length (letters ~2.4 mm tall, thinnest printable)
+CENTER_X = 22.0       # mm, shifted toward the top (bezel edge 17.7, countersinks start 23.9)
+CENTER_Y = 0.0        # mm, centred across the width
+DEPTH = 0.3           # mm, engraving depth (leaves 0.8 mm over the flex channel)
+FONT_NAME = "Fandore.otf"
+
+doc = App.ActiveDocument
+if doc is None:
+    raise RuntimeError("Open Enclosure.FCStd first.")
+
+# --- find the Front body and front_T -------------------------------------
+bodies = [o for o in doc.Objects if o.TypeId == "PartDesign::Body" and o.Label == "Front"]
+if not bodies:
+    raise RuntimeError("No body labelled 'Front' found.")
+body = bodies[0]
+
+params = doc.getObject("Params")
+if params is None:
+    cands = doc.getObjectsByLabel("Params")
+    params = cands[0] if cands else None
+if params is None:
+    raise RuntimeError("Params spreadsheet not found.")
+front_T = params.get("front_T")
+front_T = float(getattr(front_T, "Value", front_T))
+
+# --- find the font file ---------------------------------------------------
+search_dirs = []
+if doc.FileName:
+    search_dirs.append(os.path.dirname(doc.FileName))
+try:
+    search_dirs.append(os.path.dirname(__file__))
+except NameError:
+    pass
+search_dirs += [
+    os.path.join(os.environ.get("LOCALAPPDATA", ""), "Microsoft", "Windows", "Fonts"),
+    r"C:\Windows\Fonts",
+]
+font = None
+for d in search_dirs:
+    p = os.path.join(d, FONT_NAME)
+    if d and os.path.isfile(p):
+        font = p
+        break
+if font is None:
+    try:
+        from PySide import QtGui
+        font, _ = QtGui.QFileDialog.getOpenFileName(None, "Select Fandore.otf", "", "Fonts (*.otf *.ttf)")
+    except Exception:
+        font = None
+if not font:
+    raise RuntimeError("Fandore.otf not found. Put it in the same folder as Enclosure.FCStd and run again.")
+
+# --- build the text, scaled to the target length -------------------------
+ss = Draft.make_shapestring(String=TEXT, FontFile=font, Size=10.0, Tracking=0.0)
+doc.recompute()
+bb = ss.Shape.BoundBox
+if bb.XLength <= 0:
+    raise RuntimeError("The text could not be built from the font file.")
+ss.Size = 10.0 * TARGET_LEN / bb.XLength
+doc.recompute()
+bb = ss.Shape.BoundBox
+cx, cy = bb.Center.x, bb.Center.y
+
+# Orientation: text reads along +Y, letter tops point to +X (away from the XT60),
+# and the text faces -Z (the display side), so it is not mirrored for the viewer.
+m = App.Matrix()
+m.A11, m.A12, m.A13 = 0, 1, 0
+m.A21, m.A22, m.A23 = 1, 0, 0
+m.A31, m.A32, m.A33 = 0, 0, -1
+rot = App.Rotation(m)
+# local (cx, cy) maps to global (cy, cx); place the centre at (CENTER_X, CENTER_Y)
+ss.Placement = App.Placement(App.Vector(CENTER_X - cy, CENTER_Y - cx, -front_T), rot)
+doc.recompute()
+
+# --- convert to a sketch inside the Front body ---------------------------
+sk = Draft.make_sketch([ss], autoconstraints=False, name="Logo_Sketch")
+doc.recompute()
+body.addObject(sk)
+doc.recompute()
+
+v0 = body.Shape.Volume
+pk = body.newObject("PartDesign::Pocket", "Logo")
+pk.Profile = sk
+pk.Type = "Length"
+pk.Length = DEPTH
+doc.recompute()
+if v0 - body.Shape.Volume < 1e-3:
+    pk.Reversed = True
+    doc.recompute()
+removed = v0 - body.Shape.Volume
+
+sk.Visibility = False
+doc.removeObject(ss.Name)
+doc.recompute()
+
+if removed < 1e-3:
+    App.Console.PrintError("Logo: the pocket removed nothing. Send a screenshot of the tree.\n")
+else:
+    App.Console.PrintMessage(
+        "Logo OK: '%s', length %.1f mm, letter height %.2f mm, depth %.1f mm, %.1f mm3 removed.\n"
+        % (TEXT, bb.XLength, bb.YLength, DEPTH, removed)
+    )
